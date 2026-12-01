@@ -5,6 +5,8 @@ import { Button, SearchInput, Select } from '../../components/ui';
 import type { SupplierAssignment } from '../../domain/supplierAssignments';
 import { SUPPLIER_POOL } from '../../domain/supplierPool';
 import type { CatalogProduct } from '../../domain/supplierCatalog';
+import { money } from '../../format/numbers';
+import { unitkaCostForArticle } from '../../appbox/unitkaCosts';
 
 type PrimaryFilter = 'all' | 'with-primary' | 'without-primary';
 export type SupplierRole = 'any' | 'primary' | 'additional';
@@ -35,6 +37,7 @@ export function SupplierProducts({
   currentCodes,
   suppliers = SUPPLIER_POOL,
   assignmentsByCode,
+  unitkaCosts,
   demandCodes,
   filters,
   onFiltersChange,
@@ -51,6 +54,7 @@ export function SupplierProducts({
   currentCodes: ReadonlySet<string>;
   suppliers?: readonly string[];
   assignmentsByCode: ReadonlyMap<string, SupplierAssignment>;
+  unitkaCosts?: ReadonlyMap<string, number>;
   demandCodes: ReadonlySet<string>;
   filters: ProductFilters;
   onFiltersChange: (filters: ProductFilters) => void;
@@ -215,6 +219,13 @@ export function SupplierProducts({
               article: { width: '110px' },
               name: { width: 'minmax(210px,1.25fr)' },
             }),
+            ...(unitkaCosts ? [{
+              key: 'unitkaCost', header: 'Себестоимость из Юнитки', width: '150px',
+              render: (sku) => {
+                const cost = unitkaCostForArticle(unitkaCosts, sku.article);
+                return cost === undefined ? '—' : money(cost);
+              },
+            }] satisfies VirtualColumn<CatalogProduct>[] : []),
             ...(inactive || catalog ? [{
               key: 'unit', header: 'Ед. изм.', width: '70px', render: (sku) => sku.unit ?? '—',
             }] satisfies VirtualColumn<CatalogProduct>[] : []),

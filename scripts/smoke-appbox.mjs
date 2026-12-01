@@ -20,8 +20,14 @@ if (workingDocument?.schemaVersion !== 1 || workingDocument.sdkVersion !== 1 ||
       const payload = workingDocument.collections?.[collection]?.fields?.payload;
       return payload?.schema?.type !== 'string' || payload.required !== true;
     }) || manifest.workingDocumentScope !== 'workspace' ||
-    manifest.workingDocumentBaseEditing !== 'assigned' || manifest.workingDocumentInputs) {
+    manifest.workingDocumentBaseEditing !== 'assigned') {
   throw new Error('The Orders Auto package needs a workspace base with assigned catalog editors');
+}
+const costSource = manifest.workingDocumentInputs?.unitka_costs;
+if (costSource?.kind !== 'projection' || costSource.collection !== 'products' ||
+    costSource.fields?.length !== 2 || !costSource.fields.includes('sku') || !costSource.fields.includes('cost') ||
+    costSource.fieldTypes?.sku !== 'string' || costSource.fieldTypes?.cost !== 'number') {
+  throw new Error('The AppBox package needs the Unitka cost projection');
 }
 if (entries.some((file) => file.dir || /\.svg$/i.test(file.name))) {
   throw new Error('Unsupported AppBox ZIP entries');

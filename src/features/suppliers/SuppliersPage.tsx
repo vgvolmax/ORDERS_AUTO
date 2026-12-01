@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../app/appStore';
 import { useDerivedState } from '../../app/useDerivedState';
 import { usePreference } from '../../app/usePreference';
@@ -12,6 +12,7 @@ import {
 } from '../../domain/supplierAssignments';
 import { SUPPLIER_POOL } from '../../domain/supplierPool';
 import { currentCatalogLink } from '../../appbox/supplierCatalogBridge';
+import { readUnitkaCosts, unitkaSource } from '../../appbox/unitkaCosts';
 import { SharedCatalogPanel } from './SharedCatalogPanel';
 import { changeCatalogAssignment } from '../../domain/supplierCatalog';
 import { CatalogProductDialog } from './CatalogProductDialog';
@@ -81,6 +82,34 @@ function SupplierWorkspace({
   const [error, setError] = useState('');
   const savingRef = useRef(false);
   const productTab = useRef<HTMLButtonElement>(null);
+  const [unitkaCosts, setUnitkaCosts] = useState<ReadonlyMap<string, number>>();
+  const [unitkaError, setUnitkaError] = useState('');
+  const [loadingUnitka, setLoadingUnitka] = useState(false);
+  const unitkaRequest = useRef<AbortController | undefined>(undefined);
+  const source = unitkaSource();
+  useEffect(() => () => unitkaRequest.current?.abort(), []);
+  async function loadUnitkaCosts() {
+    if (!source || unitkaRequest.current) return;
+    const controller = new AbortController();
+    unitkaRequest.current = controller;
+    setUnitkaCosts(undefined);
+    setUnitkaError('');
+    setLoadingUnitka(true);
+    try {
+      const costs = await readUnitkaCosts(source, controller.signal);
+      if (!controller.signal.aborted) setUnitkaCosts(costs);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+        setUnitkaError(code === 'DOCUMENT_SOURCE_UNAVAILABLE'
+          ? 'Подключите себестоимость в разделе «Источники» AppBox.'
+          : 'Не удалось прочитать себестоимость из Юнитки. Повторите загрузку.');
+      }
+    } finally {
+      unitkaRequest.current = undefined;
+      if (!controller.signal.aborted) setLoadingUnitka(false);
+    }
+  }
   const products = useMemo(() => {
     const saved = state.catalog?.products;
     if (!shared?.workspaceCatalog || !saved || !state.minMax) return saved ?? state.minMax?.skus;
@@ -210,6 +239,14 @@ function SupplierWorkspace({
             Добавить товар
           </Button>
         )}
+        {typeof source?.source === 'function' && view !== 'suppliers' && (
+          <div className="shared-catalog-actions">
+            <Button className="secondary" disabled={loadingUnitka} onClick={() => void loadUnitkaCosts()}>
+              {loadingUnitka ? 'Загрузка себестоимости…' : unitkaCosts ? 'Обновить себестоимость из Юнитки' : 'Загрузить себестоимость из Юнитки'}
+            </Button>
+            {unitkaError && <p role="status">{unitkaError}</p>}
+          </div>
+        )}
         <SupplierProducts
           active={view !== 'suppliers'}
           mode={view === 'inactive' ? 'inactive' : catalogOnly ? 'catalog' : 'current'}
@@ -219,6 +256,7 @@ function SupplierWorkspace({
           currentCodes={currentCodes}
           suppliers={suppliers}
           assignmentsByCode={assignmentsByCode}
+          {...(unitkaCosts && { unitkaCosts })}
           demandCodes={demandCodes}
           filters={view === 'inactive' ? inactiveFilters : filters}
           onFiltersChange={view === 'inactive' ? setInactiveFilters : setFilters}

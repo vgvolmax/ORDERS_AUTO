@@ -159,6 +159,14 @@ export async function packageAppBox(
         sdkVersion: 1,
         collections: { work: payloadCollection, catalog: payloadCollection, invoices: payloadCollection },
       },
+      workingDocumentInputs: {
+        unitka_costs: {
+          kind: 'projection',
+          collection: 'products',
+          fields: ['sku', 'cost'],
+          fieldTypes: { sku: 'string', cost: 'number' },
+        },
+      },
       workingDocumentScope: 'workspace',
       workingDocumentBaseEditing: 'assigned',
     };
