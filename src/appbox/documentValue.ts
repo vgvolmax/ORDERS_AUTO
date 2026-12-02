@@ -9,6 +9,7 @@ export interface DocSummary {
   revision: number;
   workspace?: { id: string; name: string };
   workspaceBase?: 'root' | 'session';
+  workspaceSessionRole?: 'edit' | 'view';
 }
 
 export interface WorkingRecord {

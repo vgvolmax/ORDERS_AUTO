@@ -35,6 +35,7 @@ export interface Store {
   shared?: {
     team: string | null;
     editable: boolean;
+    sessionEditable?: boolean;
     catalogReadOnly: boolean;
     catalogRevision: number | null;
     sourceConnected: boolean;

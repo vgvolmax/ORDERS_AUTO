@@ -356,6 +356,9 @@ export function App() {
   const sharedStore = shared && sharedSession ? {
     team: sharedSession.document.workspace?.name ?? null,
     editable: sharedSession.document.role !== 'view',
+    ...(sharedSession.document.workspaceSessionRole !== undefined && {
+      sessionEditable: sharedSession.document.workspaceSessionRole === 'edit',
+    }),
     catalogReadOnly: sharedSession.catalogReadOnly,
     catalogRevision: sharedSession.catalogRevision,
     sourceConnected: sharedSession.sourceConnected,
