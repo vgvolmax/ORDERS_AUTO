@@ -83,7 +83,8 @@ export class OrdersDocument {
   private revokedSource = false;
   private workspaceCatalog = false;
   private catalogRole: DocSummary['role'] | undefined;
-  private sessionRole?: DocSummary['role'];
+  private documentRole?: DocSummary['role'];
+  private workspaceSessionRole?: DocSummary['workspaceSessionRole'];
   private currentDocumentId?: string;
   private invoiceSnapshots = new Map<string, { revision: number | null; records: InvoiceHistoryRecord[] }>();
   private reportKeys = new Map<string, string | null>();
@@ -151,7 +152,8 @@ export class OrdersDocument {
         this.catalog = catalog;
         this.workspaceCatalog = Boolean(base);
         this.catalogRole = owned?.document.role;
-        this.sessionRole = snapshot.document.role;
+        this.documentRole = snapshot.document.role;
+        this.workspaceSessionRole = snapshot.document.workspaceSessionRole;
         this.currentDocumentId = snapshot.document.id;
         this.savedHeader = header;
         this.revokedSource = sourceUnavailable;
@@ -246,7 +248,9 @@ export class OrdersDocument {
 
   async hasUpdate(checkSource = true): Promise<boolean> {
     const head = await this.api.read({ collection: 'work', limit: 1 });
-    if (payloadRevision(head.records) !== this.savedHeader || head.document.role !== this.sessionRole) return true;
+    if (payloadRevision(head.records) !== this.savedHeader ||
+        head.document.role !== this.documentRole ||
+        head.document.workspaceSessionRole !== this.workspaceSessionRole) return true;
     if (!checkSource) return false;
     const base = this.baseStore(head.document);
     if (base) {

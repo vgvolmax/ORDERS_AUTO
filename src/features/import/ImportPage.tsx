@@ -15,6 +15,10 @@ import { SharedCatalogPanel } from '../suppliers/SharedCatalogPanel';
 
 export function ImportPage() {
   const { state, set, commit, saving, shared } = useStore();
+  const canImportSuppliers = !shared || shared.editable;
+  const canImportMinMax = shared?.openReport
+    ? shared.sessionEditable ?? shared.editable
+    : canImportSuppliers;
   const reads = useRef({ min: 0, sup: 0 });
   const pendingReads = useRef(new Set<'min' | 'sup'>());
   const [duplicate, setDuplicate] = useState<File | null>(null);
@@ -71,7 +75,7 @@ export function ImportPage() {
   }, [ready, state]);
 
   async function load(file: File, kind: 'min' | 'sup', startNewSession = false) {
-    if (shared && !shared.editable) return;
+    if (kind === 'min' ? !canImportMinMax : !canImportSuppliers) return;
     const token = ++reads.current[kind],
       epoch = state.importEpoch;
     pendingReads.current.add(kind);
@@ -245,7 +249,7 @@ export function ImportPage() {
             fileName={state.minMaxFileName}
             ready={Boolean(state.minMax)}
             busy={state.minMaxLoading}
-            locked={Boolean(shared && (!shared.editable || (!shared.openReport && state.minMax)))}
+            locked={!canImportMinMax || Boolean(shared && !shared.openReport && state.minMax)}
             summary={
               state.minMax
                 ? `${state.minMax.skus.length} SKU · ${state.minMax.branches.length} подразделений`
@@ -265,7 +269,7 @@ export function ImportPage() {
             fileName={state.supplierFileName}
             ready={Boolean(state.suppliers)}
             busy={state.supplierLoading}
-            locked={configured || Boolean(shared && !shared.editable)}
+            locked={configured || !canImportSuppliers}
             catalogReady={configured && !state.suppliers}
             summary={
               state.suppliers

@@ -16,6 +16,7 @@ import {
   saveWorkspace,
 } from '../../src/persistence/workspaces';
 import { App } from '../../src/app/App';
+import { StoreContext } from '../../src/app/appStore';
 import { ImportPage } from '../../src/features/import/ImportPage';
 import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
@@ -92,6 +93,34 @@ describe('import workflow', () => {
     expect(
       screen.getByRole('button', { name: /перейти к потребности/i }),
     ).toBeEnabled();
+  });
+
+  it('lets a catalog viewer import MIN/MAX when AppBox permits editing sessions', async () => {
+    const openReport = vi.fn(async () => {});
+    const shared = {
+      team: 'Закупки', editable: false, sessionEditable: true,
+      catalogReadOnly: true, catalogRevision: 1, workspaceCatalog: true,
+      sourceConnected: false, sourceUnavailable: false,
+      setDraft: vi.fn(), changeCatalog: vi.fn(async () => {}), openReport,
+    };
+    const screenForRole = (sessionEditable: boolean) => (
+      <StoreContext.Provider value={{
+        state: baseState(), set: vi.fn(), shared: { ...shared, sessionEditable },
+      }}>
+        <ImportPage />
+      </StoreContext.Provider>
+    );
+    const { rerender } = render(screenForRole(true));
+    const input = screen.getByLabelText('Выбрать файл Отчёт MIN/MAX');
+    fireEvent.change(input, {
+      target: { files: [asFile(buildMinMaxFixture(), 'Min-Max.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')] },
+    });
+    await waitFor(() => expect(openReport).toHaveBeenCalledWith(
+      expect.objectContaining({ minMaxFileName: 'Min-Max.xlsx' }),
+    ));
+    rerender(screenForRole(false));
+    expect(screen.queryByLabelText('Выбрать файл Отчёт MIN/MAX')).not.toBeInTheDocument();
   });
 
   it('continues a saved import with both reports and no supplier assignments', async () => {
