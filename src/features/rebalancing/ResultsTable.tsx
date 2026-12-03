@@ -188,7 +188,7 @@ export function ResultsTable({
             onValueChange={onQuery}
           />
         </label>
-        <span>Выбрано к принятию: {selectedIds.length}</span>
+        <span>Выбрано к проведению: {selectedIds.length}</span>
         {hiddenSelectedCount > 0 && (
           <small className="selection-scope" role="status">
             По фильтру: {visibleSelectedIds.length} · Скрыто фильтрами: {hiddenSelectedCount}
@@ -197,7 +197,7 @@ export function ResultsTable({
         {hiddenSelectedCount > 0 && (
           <Button disabled={!visibleSelectedIds.length || stale || busy}
             onClick={() => onAccept(visibleSelectedIds)}>
-            Принять выбранные по фильтру ({visibleSelectedIds.length})
+            Провести выбранные по фильтру ({visibleSelectedIds.length})
           </Button>
         )}
         <Button className={hiddenSelectedCount ? 'secondary' : ''}
@@ -205,8 +205,8 @@ export function ResultsTable({
           onClick={() => onAccept(selectedIds, hiddenSelectedCount)}
         >
           {hiddenSelectedCount
-            ? `Принять все выбранные (${selectedIds.length}, скрыто ${hiddenSelectedCount})`
-            : `Принять выбранные (${selectedIds.length})`}
+            ? `Провести все выбранные (${selectedIds.length}, скрыто ${hiddenSelectedCount})`
+            : `Провести выбранные (${selectedIds.length})`}
         </Button>
       </div>
       <section className="rebalance-results">
@@ -340,12 +340,12 @@ export function ResultsTable({
                           .join(' · ') || 'Нет активных позиций'}
                       </span>
                       <span className="route-decision-count">
-                        Предложено: {fullRoute.proposedCount} · Принято:{' '}
+                        Предложено: {fullRoute.proposedCount} · Проведено:{' '}
                         {fullRoute.acceptedCount} из {fullRoute.activeCount}
                       </span>
                       <dl className="route-money">
                         <div>
-                          <dt>Принято на сумму:</dt>
+                          <dt>Проведено на сумму:</dt>
                           <dd>
                             {' '}
                             {summary.acceptedAmount === null
@@ -369,7 +369,7 @@ export function ResultsTable({
                         </span>
                       )}
                       {doc.lines.some((l) => l.selected) && (
-                        <span>Выбрано к принятию: {summary.selectedCount}</span>
+                        <span>Выбрано к проведению: {summary.selectedCount}</span>
                       )}
                     </button>
                   );

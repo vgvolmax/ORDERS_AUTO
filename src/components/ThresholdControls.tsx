@@ -5,11 +5,13 @@ import { Select } from './ui';
 
 export function ThresholdControls({
   settings,
+  disabled = false,
   onChange,
   showBelowThreshold,
   onShowBelowThresholdChange,
 }: {
   settings: OrderSettings;
+  disabled?: boolean;
   onChange: (settings: OrderSettings) => void | Promise<void>;
   showBelowThreshold: boolean;
   onShowBelowThresholdChange: (show: boolean) => void;
@@ -23,6 +25,7 @@ export function ThresholdControls({
         Минимальная сумма закупки, ₽
         <QuantityInput
           step={100}
+          disabled={disabled}
           value={draft.minimumOrderAmount}
           onCommit={(minimumOrderAmount) =>
             change({ ...draft, minimumOrderAmount })
@@ -33,6 +36,7 @@ export function ThresholdControls({
       <label>
         Порог считать
         <Select
+          disabled={disabled}
           value={draft.thresholdMode}
           onChange={(event) =>
             change({

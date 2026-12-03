@@ -1,3 +1,4 @@
+import { activeTransferPosting, assertTransferPostingAvailable, postingMessage } from '../domain/transferPosting';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DemandPage } from '../features/demand/DemandPage';
 import { AppBoxWorkspaceHistoryPage } from '../features/workspaces/AppBoxWorkspaceHistoryPage';
@@ -7,7 +8,7 @@ import { ImportPage } from '../features/import/ImportPage';
 import { InvoicesPage } from '../features/invoices/InvoicesPage';
 import { OrdersPage } from '../features/orders/OrdersPage';
 import { SuppliersPage } from '../features/suppliers/SuppliersPage';
-import { StoreContext, type AppState, type StatePatch, type WorkspaceRebaseCheck } from './appStore';
+import { StoreContext, type Store, type AppState, type StatePatch, type WorkspaceRebaseCheck } from './appStore';
 import { createInitialState } from './initialState';
 import { createWorkspaceSession, stateFromWorkspace } from './workspaceSession';
 import { loadActiveWorkspace, loadWorkspaceFile, saveWorkspace, saveWorkspaceView } from '../persistence/workspaces';
@@ -69,6 +70,16 @@ export function App() {
     null,
   );
   const owner = session.current;
+  const posting = activeTransferPosting(state.rebalance);
+  const [, refreshPosting] = useState(0);
+  useEffect(() => {
+    if (!posting) return;
+    const timer = window.setTimeout(
+      () => refreshPosting((value) => value + 1),
+      Math.max(0, posting.expiresAt - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [posting]);
   useEffect(() => {
     shared?.saves.setReady(!initializing && Boolean(owner));
   }, [shared, initializing, owner]);
@@ -342,6 +353,15 @@ export function App() {
     } else reload();
   };
   const report = state.rawImports.minMax;
+  const postTransfers: Store['postTransfers'] = async (revision, patch) => {
+    if (!owner || owner !== session.current) throw new WorkspaceConflictError();
+    try {
+      await runSaving(() => owner.postTransfers(revision, patch));
+    } catch (error) {
+      if (shared && error instanceof WorkspaceConflictError && owner === session.current) setRemoteChanged(true);
+      throw error;
+    }
+  };
   async function downloadMinMax() {
     if (!report) return;
     try {
@@ -374,6 +394,7 @@ export function App() {
       await runSaving(async () => {
         await owner.synchronize(async () => {
           if (owner !== session.current) throw new Error('Справочник закрыт.');
+          assertTransferPostingAvailable(owner.getState().rebalance);
           const saved = await shared.changeCatalog(change, base);
           if (owner !== session.current) return null;
           setSharedSession({ ...sharedSession, ...saved });
@@ -393,6 +414,9 @@ export function App() {
           proposal: null,
           accepted: [],
           acceptedRevision: 0,
+          postedAt: undefined,
+          ordersApplied: undefined,
+          transferPosting: undefined,
           selectedLineIds: [],
           rejectedLineIds: [],
         },
@@ -428,7 +452,7 @@ export function App() {
 
   return (
     <StoreContext.Provider
-      value={{ state, set, commit, saving: pending > 0, ...(sharedStore ? { shared: sharedStore } : { restore }) }}
+      value={{ state, set, commit, postTransfers, saving: pending > 0 || Boolean(posting), ...(sharedStore ? { shared: sharedStore } : { restore }) }}
     >
       <div className="shell">
         <WorkspaceSidebar {...navigation} />
@@ -439,6 +463,7 @@ export function App() {
             status={status}
             statusTone={statusTone}
           />
+          {posting && <div className="alert" role="status">{postingMessage}</div>}
           {shared && checkNeeded && (
             <div className="alert" role="status">
               AppBox не подтвердил сохранение. Проверьте запись.{' '}
@@ -478,7 +503,7 @@ export function App() {
                 key={sharedSession.document.id}
                 connection={shared}
                 document={sharedSession.document}
-                saving={pending > 0}
+                saving={pending > 0 || Boolean(posting)}
                 onDownloadReport={report ? downloadMinMax : undefined}
               />
             ) : <WorkspaceHistoryPage onReconcile={openInvoiceSource} />

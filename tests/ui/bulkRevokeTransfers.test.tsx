@@ -14,11 +14,10 @@ import {
 } from '../../src/app/appStore';
 import {
   createProposal,
-  prepareAcceptedChange,
 } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
 import { RebalancingPage } from '../../src/features/rebalancing/RebalancingPage';
-import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
 
 function acceptedState() {
   let s = rebalanceAppState();
@@ -34,7 +33,7 @@ function acceptedState() {
   s.rebalance.proposal = createProposal(s);
   s = {
     ...s,
-    ...prepareAcceptedChange(s, {
+    ...appliedPosting(s, {
       kind: 'accept',
       ids: s.rebalance.proposal.transfers.map((t) => t.sourceLineId),
       expectedRevision: 0,
@@ -80,7 +79,7 @@ function harness(initial = acceptedState()) {
   };
 }
 const confirmation = () =>
-  screen.getByRole('dialog', { name: /^Отменить принятие перемещени/ });
+  screen.getByRole('dialog', { name: /^Отменить проведение перемещени/ });
 
 it('selects accepted rows by SKU search without changing other SKUs or proposal selections', async () => {
   const h = harness();
@@ -107,7 +106,7 @@ it('selects accepted rows by SKU search without changing other SKUs or proposal 
   );
   expect(h.current().rebalance.accepted).toHaveLength(4);
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toHaveLength(3));
   expect(
@@ -118,7 +117,7 @@ it('selects accepted rows by SKU search without changing other SKUs or proposal 
     derive(h.current()).purchaseDemand.find(
       (l) => l.skuCode === 'SKU1' && l.branch === 'Получатель',
     )!.purchaseQty,
-  ).toBe(15);
+  ).toBe(0);
 });
 
 it('revokes whole accepted directions selected by donor filter and leaves other donors untouched', async () => {
@@ -131,12 +130,12 @@ it('revokes whole accepted directions selected by donor filter and leaves other 
   fireEvent.click(screen.getByLabelText('Выбрать все направления по фильтрам'));
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'Отменить принятие выбранных направлений (1)',
+      name: 'Отменить проведение выбранных направлений (1)',
     }),
   );
   expect(h.current().rebalance.accepted).toHaveLength(4);
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toHaveLength(2));
   expect(
@@ -151,12 +150,12 @@ it('keeps all accepted movements after failed bulk persistence and supports retr
   fireEvent.click(screen.getByLabelText('Выбрать все направления по фильтрам'));
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'Отменить принятие выбранных направлений (2)',
+      name: 'Отменить проведение выбранных направлений (2)',
     }),
   );
   h.failNext();
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() =>
     expect(within(confirmation()).getByRole('alert')).toHaveTextContent(
@@ -166,7 +165,7 @@ it('keeps all accepted movements after failed bulk persistence and supports retr
   expect(h.current().rebalance.accepted).toHaveLength(4);
   expect(h.current().rebalance.acceptedRevision).toBe(1);
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toEqual([]));
   expect(h.current().rebalance.acceptedRevision).toBe(2);
@@ -182,7 +181,7 @@ it('allows revocation with a stale proposal and keeps a vanished last-route draw
     screen.getByRole('button', { name: 'Состав Донор А → Получатель' }),
   );
   const drawer = screen.getByRole('dialog', {
-    name: 'Принято: Донор А → Получатель',
+    name: 'Проведено: Донор А → Получатель',
   });
   fireEvent.click(
     within(drawer).getByLabelText('Выбрать все принятые по поиску'),
@@ -193,12 +192,12 @@ it('allows revocation with a stale proposal and keeps a vanished last-route draw
     }),
   );
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toEqual([]));
   await waitFor(() =>
     expect(
-      screen.queryByRole('dialog', { name: /^Отменить принятие перемещени/ }),
+      screen.queryByRole('dialog', { name: /^Отменить проведение перемещени/ }),
     ).not.toBeInTheDocument(),
   );
   expect(
@@ -207,5 +206,5 @@ it('allows revocation with a stale proposal and keeps a vanished last-route draw
   fireEvent.click(
     within(drawer).getByRole('button', { name: 'Закрыть карточку' }),
   );
-  expect(screen.getByText(/Принятых перемещений пока нет/)).toBeVisible();
+  expect(screen.getByText(/Проведённых перемещений пока нет/)).toBeVisible();
 });

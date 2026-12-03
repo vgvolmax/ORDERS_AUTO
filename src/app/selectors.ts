@@ -3,7 +3,7 @@ import {
   type PurchaseDemandLine,
 } from '../domain/purchaseDemand';
 import { createRebalanceSnapshot } from '../import/rebalanceSnapshot';
-import { acceptedEconomicDiagnostics } from '../domain/rebalancing';
+import { appliedTransfers } from '../domain/transferPosting';
 import { resolveQuantityPolicies } from './quantityPolicies';
 import type {
   RebalanceIssue,
@@ -46,7 +46,6 @@ export interface DerivedState {
   purchaseDemand: PurchaseDemandLine[];
   snapshot: SnapshotBuildResult | null;
   proposal: RebalanceProposal | null;
-  acceptedSummary: { transferCount: number; diagnostics: RebalanceIssue[] };
   projection: WorkflowOrderProjection;
 }
 
@@ -59,7 +58,6 @@ const EMPTY_DERIVED_STATE: DerivedState = {
   purchaseDemand: [],
   snapshot: null,
   proposal: null,
-  acceptedSummary: { transferCount: 0, diagnostics: [] },
   projection: { orders: [], unassigned: [] },
 };
 
@@ -90,7 +88,11 @@ function purchasingInputs(state: AppState) {
     state.snapshotId,
     state.rebalance.registry,
     state.rebalance.policies,
-    state.rebalance.accepted,
+    appliedTransfers(state.rebalance),
+    // Only legacy fractional movements change the input quantity policies.
+    state.rebalance.accepted.some(({ qty }) => !Number.isInteger(qty))
+      ? state.rebalance.accepted
+      : null,
   ] as const;
 }
 
@@ -118,6 +120,18 @@ function resolveAssignments(state: AppState): SupplierResolution[] {
   );
 }
 
+function purchaseRegistry(state: AppState) {
+  return state.rebalance.registry.length
+    ? state.rebalance.registry
+    : [...new Set(state.minMax?.branchStocks.map((stock) => stock.branch))].map(
+        (name) => ({ id: name, name, active: true, aliases: [] }),
+      );
+}
+
+export function purchasingWithPostedTransfers(state: AppState, demand: PricedDemandLine[]) {
+  return buildPurchaseDemand(demand, state.rebalance.accepted, purchaseRegistry(state));
+}
+
 function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
   if (!state.minMax || !state.supplierAssignments) return null;
   const skuCodes = state.minMax.skus.map(sku => sku.code);
@@ -127,11 +141,7 @@ function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
     state.minMax.skus,
     resolutions,
   );
-  const registry = state.rebalance.registry.length
-    ? state.rebalance.registry
-    : [...new Set(state.minMax.branchStocks.map((s) => s.branch))].map(
-        (name) => ({ id: name, name, active: true, aliases: [] }),
-      );
+  const registry = purchaseRegistry(state);
   const quantityPolicies = resolveQuantityPolicies(state);
   const snapshot = createRebalanceSnapshot({
     snapshotId: state.snapshotId,
@@ -159,7 +169,7 @@ function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
   }
   const purchaseDemand = buildPurchaseDemand(
     demand,
-    state.rebalance.accepted,
+    appliedTransfers(state.rebalance),
     registry,
   );
   const demandBySupplier = new Map<string, PurchaseDemandLine[]>();
@@ -178,13 +188,7 @@ function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
       originalDemand: demand,
       purchaseDemand,
       snapshot,
-      acceptedSummary: {
-        transferCount: state.rebalance.accepted.length,
-        diagnostics: acceptedEconomicDiagnostics(
-          snapshot.snapshot,
-          state.rebalance.accepted,
-        ),
-      },
+
     },
     supplierBySku: new Map(
       resolutions.map((resolution) => [

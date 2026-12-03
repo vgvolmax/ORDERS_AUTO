@@ -1,3 +1,5 @@
+import type { AppState } from '../../src/app/appStore';
+import { prepareAcceptedChange, prepareOrderRecalculation } from '../../src/app/rebalanceActions';
 import { seedSupplierAssignments } from '../../src/domain/supplierAssignments';
 import { createInitialState } from '../../src/app/initialState';
 export function rebalanceAppState() {
@@ -45,4 +47,10 @@ export function rebalanceAppState() {
   }));
   state.rebalance.policies = [{ skuCode: 'SKU1', unit: 'шт', quantityStep: 1 }];
   return state;
+}
+
+export function appliedPosting(state: AppState, command: Parameters<typeof prepareAcceptedChange>[1]) {
+  const posted = prepareAcceptedChange(state, command).patch;
+  const applied = prepareOrderRecalculation({ ...state, ...posted }).patch;
+  return { patch: { ...posted, ...applied } };
 }

@@ -22,6 +22,7 @@ function memoryDocument(id = 'doc') {
   const receipts = new Map<string, { revision: number }>();
   let revision = 0;
   const commands: Command[] = [];
+  const reads: Parameters<WorkingDocumentBridge['read']>[0][] = [];
   const state = {
     fail: undefined as ((input: Command, phase: 'before' | 'after') => void | Promise<void>) | undefined,
     turnPage: undefined as (() => void) | undefined,
@@ -41,6 +42,7 @@ function memoryDocument(id = 'doc') {
   };
   const control: WorkingDocumentBridge = {
     async read(query) {
+      reads.push(query);
       if (query.revision !== undefined && query.revision !== revision)
         throw problem(409, 'DOCUMENT_CHANGED');
       const result = page(query.collection, query.after);
@@ -110,7 +112,7 @@ function memoryDocument(id = 'doc') {
         fieldRevisions: { payload: revision },
       });
   }
-  return { api: control, commands, state, seed, collectionRows, change: () => { revision++; } };
+  return { api: control, commands, reads, state, seed, collectionRows, change: () => { revision++; } };
 }
 
 const report = {
@@ -468,4 +470,58 @@ test('reopens an existing report with a legacy file hash and uses a content key 
   await app.openReport(workspace(changed, 'Копия.xlsx'), []);
   expect(created).toHaveLength(2);
   expect(created[1]).toBe(created[0]);
+});
+
+it('opens legacy data and writes a transfer batch without rewriting its report or plan', async () => {
+  const doc = memoryDocument();
+  doc.state.linked = false;
+  const bridge = new OrdersDocument(doc.api);
+  const old = workspaceFromState(createInitialState({ workspaceId: 'doc', workspaceRevision: 99 }));
+  doc.seed(await seedPayload('work', { workspace: old, files: [], catalog: null, catalogSource: null }));
+  expect((await bridge.loadSession()).workspace?.revision).toBe(99);
+  const locked = {
+    ...old,
+    revision: 100,
+    data: { ...old.data, rebalance: {
+      ...old.data.rebalance,
+      selectedLineIds: ['line'],
+      transferPosting: { token: 'posting', expiresAt: Date.now() + 120_000 },
+    } },
+  };
+  await bridge.save(locked, 99, []);
+  const header = () => JSON.parse(doc.collectionRows('work').get(payloadHeaderId)!.values.payload) as {
+    sections: [string, string[]][];
+  };
+  const relativeIds = new Map(header().sections);
+  expect((await bridge.load()).workspace?.data.rebalance.transferPosting?.token).toBe('posting');
+  doc.commands.length = 0;
+  doc.reads.length = 0;
+  const finished = {
+    ...locked,
+    revision: 101,
+    data: { ...locked.data, rebalance: {
+      ...locked.data.rebalance,
+      acceptedRevision: 1,
+      postedAt: '2026-12-03T08:42:00.000Z',
+      ordersApplied: { revision: 0, transfers: [] },
+      selectedLineIds: [],
+      transferPosting: undefined,
+    } },
+  };
+  await bridge.save(finished, 100, []);
+  expect(doc.reads.filter(({ collection }) => collection === 'work')).toMatchObject([
+    { limit: 1 },
+  ]);
+  doc.reads.length = 0;
+  expect((await bridge.load()).workspace?.revision).toBe(101);
+  expect(doc.reads.filter(({ collection }) => collection === 'work').length).toBeLessThanOrEqual(4);
+  expect(doc.reads.every(({ limit }) => limit === 1)).toBe(true);
+  const newIds = new Map(header().sections);
+  for (const section of ['workspace', 'transferPlan', 'files']) {
+    expect(newIds.get(section)).toEqual(relativeIds.get(section));
+    expect(doc.commands.some(({ recordId }) => relativeIds.get(section)?.includes(recordId))).toBe(false);
+  }
+  expect((await new OrdersDocument(doc.api).load()).workspace).toMatchObject({
+    revision: 101, data: { rebalance: { acceptedRevision: 1, ordersApplied: { revision: 0 } } },
+  });
 });

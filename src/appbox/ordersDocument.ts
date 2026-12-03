@@ -7,23 +7,62 @@ import type { InvoiceHistoryRecord } from '../domain/invoiceHistory';
 import type { SupplierCatalog } from '../domain/supplierCatalog';
 import { minMaxReportKey } from '../domain/minMaxReportKey';
 import type {
-  StoredWorkspace, WorkspaceFile, WorkspaceView,
+  StoredWorkspace, WorkspaceData, RebalanceWorkspace, WorkspaceFile, WorkspaceView,
 } from '../domain/workspace';
 import { applyWorkspaceView, workspaceView, WorkspaceConflictError } from '../domain/workspace';
 import { createInitialState } from '../app/initialState';
 import { createAutosaveLifecycle } from './autosaveLifecycle';
 import {
-  payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
+  payloadHeaderId, readPayload, readUpdatedPayload, readSourcePayload, savePayload, seedPayload,
   type PayloadSnapshot, type Collection, type WorkingDocumentBridge, type WorkingRecord, type WorkingSession,
   type WorkingDocumentStore, type DocSummary,
 } from './documentValue';
 
 type EncodedFile = Omit<WorkspaceFile, 'bytes'> & { base64: string };
 interface WorkspacePayload {
-  workspace: StoredWorkspace;
+  workspace: StoredWorkspace | WorkspaceReport;
+  transferPlan?: Omit<RebalanceWorkspace, 'selectedLineIds' | 'rejectedLineIds' | 'accepted' | 'acceptedRevision' |
+    'postedAt' | 'ordersApplied' | 'transferPosting'>;
+  transferSelection?: Pick<RebalanceWorkspace, 'selectedLineIds' | 'rejectedLineIds'>;
+  postedTransfers?: Pick<RebalanceWorkspace, 'accepted' | 'acceptedRevision' | 'postedAt' | 'ordersApplied'>;
+  workRevision?: Pick<StoredWorkspace, 'revision' | 'updatedAt'> & Pick<RebalanceWorkspace, 'transferPosting'>;
   files: EncodedFile[];
   catalog: SupplierCatalog | null;
   catalogSource: string | null;
+}
+
+type WorkspaceReport = Omit<StoredWorkspace, 'schemaVersion' | 'data' | 'revision' | 'updatedAt'> & {
+  schemaVersion: 2;
+  data: Omit<WorkspaceData, 'rebalance'>;
+};
+
+function splitWorkspace(value: StoredWorkspace): Pick<WorkspacePayload,
+  'workspace' | 'transferPlan' | 'transferSelection' | 'postedTransfers' | 'workRevision'> {
+  const clean = localViewFree(value);
+  const { revision, updatedAt, data, ...report } = clean;
+  const { rebalance, ...reportData } = data;
+  const {
+    selectedLineIds, rejectedLineIds, accepted, acceptedRevision, postedAt, ordersApplied, transferPosting, ...transferPlan
+  } = rebalance;
+  return {
+    workspace: { ...report, schemaVersion: 2, data: reportData },
+    transferPlan,
+    transferSelection: { selectedLineIds, rejectedLineIds },
+    postedTransfers: { accepted, acceptedRevision, postedAt, ordersApplied },
+    workRevision: { revision, updatedAt, transferPosting },
+  };
+}
+
+function joinWorkspace(value: WorkspacePayload): StoredWorkspace {
+  const { workspace, transferPlan, transferSelection, postedTransfers, workRevision } = value;
+  if (workspace?.schemaVersion === 1) return workspace;
+  if (workspace?.schemaVersion !== 2 || !transferPlan || !transferSelection || !postedTransfers || !workRevision)
+    throw new Error('Не удалось прочитать сеанс закупки в AppBox.');
+  const { transferPosting, ...version } = workRevision;
+  return {
+    ...workspace, ...version, schemaVersion: 1,
+    data: { ...workspace.data, rebalance: { ...transferPlan, ...transferSelection, ...postedTransfers, transferPosting } },
+  };
 }
 
 export interface InvoiceHistoryOverview {
@@ -76,6 +115,7 @@ export class OrdersDocument {
   readonly saves = createAutosaveLifecycle();
   private view: WorkspaceView | undefined;
   private savedHeader: number | null = null;
+  private lastWorkRead: PayloadSnapshot<WorkspacePayload> | null = null;
   private source: { id: string; revision: number } | null = null;
   private ownedCatalog = false;
   private personalCatalog = false;
@@ -101,18 +141,20 @@ export class OrdersDocument {
   }
 
   async load() {
-    const snapshot = await readPayload<WorkspacePayload>(this.api, 'work');
+    const snapshot = this.lastWorkRead?.value?.workspace?.schemaVersion === 2
+      ? await readUpdatedPayload(this.api, 'work', this.lastWorkRead)
+      : await readPayload<WorkspacePayload>(this.api, 'work');
+    this.lastWorkRead = snapshot;
     const value = snapshot.value;
-    if (value && (value.workspace?.schemaVersion !== 1 ||
-        !value.workspace.data || !Number.isSafeInteger(value.workspace.revision) ||
-        !Array.isArray(value.files)))
+    const stored = value && joinWorkspace(value);
+    if (value && (!stored?.data || !Number.isSafeInteger(stored.revision) || !Array.isArray(value.files)))
       throw new Error('Не удалось прочитать сеанс закупки в AppBox.');
-    const workspace = value ? {
-      ...value.workspace,
+    const workspace = stored ? {
+      ...stored,
       workspaceId: snapshot.document.id,
-      data: this.view ? applyWorkspaceView(value.workspace.data, this.view) : value.workspace.data,
+      data: this.view ? applyWorkspaceView(stored.data, this.view) : { ...stored.data },
     } : null;
-    return { ...snapshot, workspace };
+    return Object.assign(snapshot, { workspace });
   }
 
   private baseStore(document: DocSummary): WorkingDocumentStore | null {
@@ -290,7 +332,10 @@ export class OrdersDocument {
     for (const file of files) outgoing.set(file.fileId, encodeFile(file));
     try {
       this.savedHeader = await this.publishPayload('work', snapshot, {
-        workspace: localViewFree(workspace),
+        ...(snapshot.value?.workspace.schemaVersion === 2 || workspace.data.rebalance.transferPosting ||
+            workspace.data.rebalance.ordersApplied
+          ? splitWorkspace(workspace)
+          : { workspace: localViewFree(workspace) }),
         files: [...outgoing.values()],
         catalog: this.workspaceCatalog || this.ownedCatalog ? null : catalog ?? snapshot.value?.catalog ?? null,
         catalogSource: this.source?.id ?? null,

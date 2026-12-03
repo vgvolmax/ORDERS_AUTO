@@ -31,6 +31,13 @@ export interface RebalanceWorkspace {
   proposal: RebalanceProposal | null;
   accepted: AcceptedTransfer[];
   acceptedRevision: number;
+  postedAt?: string | undefined;
+  ordersApplied?: {
+    revision: number;
+    at?: string;
+    transfers?: AcceptedTransfer[];
+  } | undefined;
+  transferPosting?: { token: string; expiresAt: number } | undefined;
   selectedLineIds: string[];
   rejectedLineIds: string[];
   tab: 'routes' | 'conditions' | 'results' | 'accepted' | 'priorities';

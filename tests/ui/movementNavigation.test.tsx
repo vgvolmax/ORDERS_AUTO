@@ -11,7 +11,6 @@ import { App } from '../../src/app/App';
 import { derive } from '../../src/app/selectors';
 import {
   createProposal,
-  prepareAcceptedChange,
 } from '../../src/app/rebalanceActions';
 import {
   stateFromWorkspace,
@@ -22,7 +21,7 @@ import {
   saveWorkspace,
 } from '../../src/persistence/workspaces';
 import { orderToCsv } from '../../src/export/csv';
-import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
 
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
 function acceptedState(branch: string) {
@@ -46,7 +45,7 @@ function acceptedState(branch: string) {
   state.rebalance.proposal = createProposal(state);
   state = {
     ...state,
-    ...prepareAcceptedChange(state, {
+    ...appliedPosting(state, {
       kind: 'accept',
       ids: state.rebalance.proposal.transfers.map((t) => t.sourceLineId),
       expectedRevision: 0,
@@ -96,7 +95,7 @@ it.each([
           name: 'Состав перемещения',
         });
         count += within(drawer).queryAllByRole('button', {
-          name: /Отменить принятие SKU/,
+          name: /Отменить проведение SKU/,
         }).length;
         fireEvent.click(
           within(drawer).getByRole('button', { name: 'Закрыть' }),

@@ -91,7 +91,7 @@ it('shows the two uncovered units and the partial proposals in the dashboard', a
 it('keeps accepted purchasing and revoke available after disabling its donor and reloading the state', async () => {
   const { useState } = await import('react');
   const { fireEvent, within, waitFor } = await import('@testing-library/react');
-  const { prepareAcceptedChange } =
+  const { prepareAcceptedChange, prepareOrderRecalculation } =
     await import('../../src/app/rebalanceActions');
   const { derive } = await import('../../src/app/selectors');
   const initial = rebalanceAppState();
@@ -104,6 +104,7 @@ it('keeps accepted purchasing and revoke available after disabling its donor and
       expectedRevision: 0,
     }).patch,
   );
+  Object.assign(initial, prepareOrderRecalculation(initial).patch);
   initial.rebalance.tab = 'routes';
   let current = initial;
   function Harness() {
@@ -146,18 +147,18 @@ it('keeps accepted purchasing and revoke available after disabling its donor and
   );
   const drawer = screen.getByRole('dialog', { name: 'Состав перемещения' });
   fireEvent.click(
-    within(drawer).getByRole('button', { name: /Отменить принятие SKU1/ }),
+    within(drawer).getByRole('button', { name: /Отменить проведение SKU1/ }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Отменить принятие перемещения' }),
-    ).getByRole('button', { name: 'Отменить принятие' }),
+      screen.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
+    ).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(current.rebalance.accepted).toHaveLength(0));
   expect(
     derive(current).purchaseDemand.find((l) => l.branch === 'Получатель')!
       .purchaseQty,
-  ).toBe(50);
+  ).toBe(35);
 });
 
 it('keeps the result search name stable while typing and clearing', async () => {

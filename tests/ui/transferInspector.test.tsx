@@ -91,7 +91,7 @@ it('shows global and route amounts, keeps selection separate from rejection and 
   const current = harness(state);
   const metric = (label: string) => screen.getByText(label).parentElement!;
   expect(metric('Предложено к перемещению')).toHaveTextContent('5 000,00');
-  expect(metric('Принято на сумму')).toHaveTextContent('0,00');
+  expect(metric('Проведено на сумму')).toHaveTextContent('0,00');
   let { drawer } = openRoute();
   expect(within(drawer).getByLabelText('Сумма перемещения')).toHaveTextContent(
     '1 500,00',
@@ -99,22 +99,22 @@ it('shows global and route amounts, keeps selection separate from rejection and 
   fireEvent.click(
     within(drawer).getByRole('checkbox', { name: /Выбрать перемещение SKU1/ }),
   );
-  expect(drawer).toHaveTextContent('Выбрано к принятию: 1');
+  expect(drawer).toHaveTextContent('Выбрано к проведению: 1');
   expect(current().rebalance.rejectedLineIds).toEqual([]);
   expect(current().rebalance.accepted).toEqual([]);
   fireEvent.click(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
     }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
-    ).getByRole('button', { name: 'Принять перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
+    ).getByRole('button', { name: 'Провести перемещения' }),
   );
   await waitFor(() => expect(current().rebalance.accepted).toHaveLength(1));
   expect(metric('Предложено к перемещению')).toHaveTextContent('3 500,00');
-  expect(metric('Принято на сумму')).toHaveTextContent('1 500,00');
+  expect(metric('Проведено на сумму')).toHaveTextContent('1 500,00');
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: 'Состав перемещения' }),
@@ -122,7 +122,7 @@ it('shows global and route amounts, keeps selection separate from rejection and 
   );
   drawer = openRoute().drawer;
   expect(
-    within(drawer).getByLabelText('Принято на сумму в перемещении'),
+    within(drawer).getByLabelText('Проведено на сумму в перемещении'),
   ).toHaveTextContent('1 500,00');
 });
 it('opens a route document with product identity, exact units and both stock previews', () => {
@@ -178,7 +178,7 @@ it('accepts only selected positions in the open route and leaves another route s
   expect(current().rebalance.accepted).toHaveLength(0);
   const accept = () => {
     const button = within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (2)',
+      name: 'Провести выбранные в перемещении (2)',
     });
     button.focus();
     fireEvent.click(button);
@@ -186,7 +186,7 @@ it('accepts only selected positions in the open route and leaves another route s
   accept();
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
     ).getByRole('button', { name: 'Отмена' }),
   );
   expect(current().rebalance.accepted).toHaveLength(0);
@@ -194,8 +194,8 @@ it('accepts only selected positions in the open route and leaves another route s
   accept();
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
-    ).getByRole('button', { name: 'Принять перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
+    ).getByRole('button', { name: 'Провести перемещения' }),
   );
   await waitFor(() => expect(current().rebalance.accepted).toHaveLength(2));
   expect(
@@ -206,14 +206,14 @@ it('accepts only selected positions in the open route and leaves another route s
     derive(current()).purchaseDemand.find(
       (line) => line.skuCode === 'SKU1' && line.branch === 'Получатель',
     )!.purchaseQty,
-  ).toBe(35);
+  ).toBe(50);
   await waitFor(() =>
     expect(
       screen.queryByRole('dialog', { name: 'Состав перемещения' }),
     ).not.toBeInTheDocument(),
   );
   drawer = openRoute().drawer;
-  expect(within(drawer).getAllByText('Принято')).toHaveLength(2);
+  expect(within(drawer).getAllByText('Проведено')).toHaveLength(2);
   expect(screen.getByText(/Предложено строк по фильтрам:/)).toHaveTextContent(
     'Предложено строк по фильтрам: 1',
   );
@@ -221,12 +221,12 @@ it('accepts only selected positions in the open route and leaves another route s
   expect(within(drawer).getByText('75 → 60')).toBeVisible();
   expect(within(drawer).getByText('10 → 25')).toBeVisible();
   fireEvent.click(
-    within(drawer).getByRole('button', { name: /Отменить принятие SKU1/ }),
+    within(drawer).getByRole('button', { name: /Отменить проведение SKU1/ }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Отменить принятие перемещения' }),
-    ).getByRole('button', { name: 'Отменить принятие' }),
+      screen.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
+    ).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(current().rebalance.accepted).toHaveLength(1));
   expect(
@@ -261,20 +261,20 @@ it('keeps the document and committed purchase quantities when acceptance cannot 
   );
   fireEvent.click(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
     }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
-    ).getByRole('button', { name: 'Принять перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
+    ).getByRole('button', { name: 'Провести перемещения' }),
   );
   expect(await screen.findByText('Не удалось сохранить сеанс')).toBeVisible();
   expect(current().rebalance.accepted).toHaveLength(0);
   expect(derive(current()).purchaseDemand).toEqual(before);
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
     ).getByRole('button', { name: 'Отмена' }),
   );
   expect(
@@ -302,13 +302,13 @@ it('limits acceptance to the currently visible positions and preserves hidden se
   expect(within(drawer).getByText(/Скрыто фильтром: 1/)).toBeVisible();
   fireEvent.click(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные по фильтру (1)',
+      name: 'Провести выбранные по фильтру (1)',
     }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
-    ).getByRole('button', { name: 'Принять перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
+    ).getByRole('button', { name: 'Провести перемещения' }),
   );
   await waitFor(() => expect(current().rebalance.accepted).toHaveLength(1));
   expect(current().rebalance.accepted[0]!.skuCode).toBe('SKU1');
@@ -341,7 +341,7 @@ it('keeps existing positions actionable when only the receiver target changes', 
   fireEvent.click(line);
   expect(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
     }),
   ).toBeEnabled();
 });
@@ -356,7 +356,7 @@ it('allows inspecting a legacy proposal but disables selecting and accepting its
     expect(checkbox).toBeDisabled();
   expect(
     within(drawer).getByRole('button', {
-      name: /Принять выбранные в перемещении/,
+      name: /Провести выбранные в перемещении/,
     }),
   ).toBeDisabled();
   expect(current().rebalance.accepted).toHaveLength(0);
@@ -428,7 +428,7 @@ it('selects the whole virtual composition and preserves selection while searchin
   );
   expect(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (500)',
+      name: 'Провести выбранные в перемещении (500)',
     }),
   ).toBeEnabled();
   fireEvent.change(
@@ -456,7 +456,7 @@ it('selects the whole virtual composition and preserves selection while searchin
   );
   expect(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (499)',
+      name: 'Провести выбранные в перемещении (499)',
     }),
   ).toBeEnabled();
 });
@@ -483,18 +483,18 @@ it('keeps an empty route inspector open after its last accepted row is revoked f
     .closest('main')!.parentElement!;
   const { drawer } = openRoute();
   fireEvent.click(
-    within(drawer).getByRole('button', { name: /Отменить принятие SKU1/ }),
+    within(drawer).getByRole('button', { name: /Отменить проведение SKU1/ }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Отменить принятие перемещения' }),
-    ).getByRole('button', { name: 'Отменить принятие' }),
+      screen.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
+    ).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() => expect(current().rebalance.accepted).toHaveLength(0));
   expect(drawer).toBeVisible();
   expect(drawer).toHaveTextContent('В этом направлении больше нет позиций.');
   expect(
-    screen.queryByRole('dialog', { name: 'Отменить принятие перемещения' }),
+    screen.queryByRole('dialog', { name: 'Отменить проведение перемещений' }),
   ).not.toBeInTheDocument();
   fireEvent.click(
     within(drawer).getByRole('button', { name: 'Закрыть карточку' }),
@@ -613,14 +613,14 @@ it('closes the composition only after accepted transfers have been saved', async
   );
   fireEvent.click(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
     }),
   );
   const dialog = screen.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
   });
   fireEvent.click(
-    within(dialog).getByRole('button', { name: 'Принять перемещения' }),
+    within(dialog).getByRole('button', { name: 'Провести перемещения' }),
   );
   await waitFor(() => expect(current().rebalance.accepted).toHaveLength(1));
   await waitFor(() =>
@@ -629,7 +629,7 @@ it('closes the composition only after accepted transfers have been saved', async
     ).not.toBeInTheDocument(),
   );
   expect(current().toast).toBe(
-    'Перемещения приняты. Потребность и заказы пересчитаны.',
+    'Перемещения проведены.',
   );
 });
 
@@ -661,7 +661,7 @@ it('shows the whole filtered composition as a list without pagination', () => {
   );
   expect(
     within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (12)',
+      name: 'Провести выбранные в перемещении (12)',
     }),
   ).toBeEnabled();
 });

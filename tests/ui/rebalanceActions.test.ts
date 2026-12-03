@@ -3,11 +3,14 @@ import { createInitialState } from '../../src/app/initialState';
 import { createWorkspaceSession, stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import {
   createProposal,
+  prepareOrderRecalculation,
   prepareAcceptedChange,
   prepareTransferQuantityEdit,
   validateTransferRestoration,
 } from '../../src/app/rebalanceActions';
 import { seedSupplierAssignments } from '../../src/domain/supplierAssignments';
+import { WorkspaceConflictError } from '../../src/domain/workspace';
+import { ordersNeedRecalculation, postingMessage } from '../../src/domain/transferPosting';
 import { derive } from '../../src/app/selectors';
 import { snapshot, config } from '../fixtures/rebalanceFixtures';
 function state() {
@@ -57,7 +60,7 @@ function state() {
   return s;
 }
 describe('durable accepted transfer app commands', () => {
-  it('failed acceptance save leaves quantities and orders unchanged, then commits all changes on retry', async () => {
+  it('posts atomically and updates orders only on explicit recalculation', async () => {
     const initial = state(),
       line = initial.rebalance.proposal!.transfers[0]!,
       changes: unknown[] = [];
@@ -81,9 +84,67 @@ describe('durable accepted transfer app commands', () => {
     fail = false;
     await session.commit(command);
     expect(session.getState().rebalance.accepted).toHaveLength(1);
+    expect(derive(session.getState()).projection.orders[0]!.totalQty).toBe(50);
+    expect(session.getState().rebalance.postedAt).toBeTruthy();
+    const reloaded = stateFromWorkspace(workspaceFromState(session.getState()));
+    expect(derive(reloaded).projection.orders[0]!.totalQty).toBe(50);
+    await session.commit((current) => prepareOrderRecalculation(current).patch);
     expect(derive(session.getState()).projection.orders[0]!.totalQty).toBe(30);
-    expect(changes).toHaveLength(1);
+    expect(session.getState().rebalance.ordersApplied?.at).toBeTruthy();
+    expect(prepareOrderRecalculation(session.getState()).patch).toEqual({});
+    expect(changes).toHaveLength(2);
   });
+  it('shares the posting lock, blocks a competing writer and releases it with the movements', async () => {
+    const initial = state();
+    let stored = structuredClone(initial);
+    let releaseFinalSave!: () => void;
+    let reportLocked!: () => void;
+    const finalSave = new Promise<void>((resolve) => { releaseFinalSave = resolve; });
+    const locked = new Promise<void>((resolve) => { reportLocked = resolve; });
+    const makeSession = () => createWorkspaceSession({
+      initial: structuredClone(initial),
+      async save(workspace, expected) {
+        if (expected !== stored.workspaceRevision) throw new WorkspaceConflictError();
+        if (workspace.data.rebalance.acceptedRevision === 1) await finalSave;
+        stored = stateFromWorkspace(workspace);
+        if (stored.rebalance.transferPosting) reportLocked();
+      },
+      publish() {},
+    });
+    const first = makeSession(), second = makeSession();
+    const post = (s: typeof initial) => prepareAcceptedChange(s, {
+      kind: 'accept',
+      ids: [s.rebalance.proposal!.transfers[0]!.sourceLineId],
+      expectedRevision: 0,
+    }).patch;
+    const inProgress = first.postTransfers(initial.workspaceRevision, post);
+    await locked;
+    try {
+      await expect(second.postTransfers(initial.workspaceRevision, post)).rejects.toThrow(WorkspaceConflictError);
+      await second.synchronize(async () => structuredClone(stored));
+      expect(second.getState().rebalance.accepted).toHaveLength(0);
+      await expect(second.commit({ reviewedOrderIds: ['order'] })).rejects.toThrow(postingMessage);
+    } finally {
+      releaseFinalSave();
+    }
+    await inProgress;
+    await second.synchronize(async () => structuredClone(stored));
+    expect(second.getState().rebalance.transferPosting).toBeUndefined();
+    expect(second.getState().rebalance.accepted).toHaveLength(1);
+    expect(ordersNeedRecalculation(second.getState().rebalance)).toBe(true);
+  });
+
+  it('releases a failed posting and can replace a lock left by a closed tab', async () => {
+    const initial = state();
+    initial.rebalance.transferPosting = { token: 'closed', expiresAt: Date.now() - 1 };
+    const session = createWorkspaceSession({ initial, save: async () => {}, publish() {} });
+    await expect(session.postTransfers(initial.workspaceRevision, () => {
+      throw new Error('invalid selection');
+    })).rejects.toThrow('invalid selection');
+    expect(session.getState().rebalance.transferPosting).toBeUndefined();
+    expect(session.getState().rebalance.acceptedRevision).toBe(0);
+  });
+
   it('preserves accepted movements during recalculation, rejects old revisions and permits changed search conditions', () => {
     const initial = state(),
       line = initial.rebalance.proposal!.transfers[0]!;
@@ -154,6 +215,7 @@ describe('operator changes to proposed quantities', () => {
       s = { ...s, ...prepareAcceptedChange(s, { kind: 'accept', ids: [line.sourceLineId], expectedRevision: s.rebalance.acceptedRevision }).patch };
     }
     expect(s.rebalance.accepted.find((t) => t.sourceLineId === main!.sourceLineId)).toMatchObject({ qty: 14, originalQty: 6 });
+    s = { ...s, ...prepareOrderRecalculation(s).patch };
     expect(derive(s).purchaseDemand.map((row) => [row.branch, row.projectedStock, row.purchaseQty])).toEqual([
       ['Донор', 0, 8], ['Получатель', 18, 0], ['Второй донор', 10, 0], ['Второй получатель', 10, 0],
     ]);

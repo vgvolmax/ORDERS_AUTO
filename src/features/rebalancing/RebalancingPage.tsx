@@ -1,12 +1,12 @@
-import { changedOrderIds } from '../../domain/rebalanceWorkflow';
+import { activeTransferPosting, ordersNeedRecalculation } from '../../domain/transferPosting';
 import { moneySum } from '../../domain/money';
 import { VirtualTable } from '../../components/VirtualTable';
 import { productColumns } from '../../components/productColumns';
 import { useMemo, useState } from 'react';
 import { useDurableDraft } from '../../app/useDurableDraft';
 import { useStore, type AppState } from '../../app/appStore';
+import { purchasingWithPostedTransfers } from '../../app/selectors';
 import { useDerivedState } from '../../app/useDerivedState';
-import { derive } from '../../app/selectors';
 import { hasIncompatibleTransferQuantities } from '../../app/quantityPolicies';
 import {
   createProposal,
@@ -16,6 +16,7 @@ import {
 } from '../../app/rebalanceActions';
 import {
   ALGORITHM_VERSION,
+  acceptedEconomicDiagnostics,
   branchParticipationFingerprint,
   rebalanceConfigFingerprint,
 } from '../../domain/rebalancing';
@@ -110,7 +111,13 @@ export function RebalancingPage() {
   const tab = r.tab === 'priorities' ? 'routes' : r.tab;
   const [showSkipped, setShowSkipped] = useState(false);
   const [acceptanceCompleted, setAcceptanceCompleted] = useState(0);
-  const [affectedOrders, setAffectedOrders] = useState<string[]>([]);
+  const posting = Boolean(activeTransferPosting(r));
+  const pendingOrders = ordersNeedRecalculation(r);
+  const coordinator = store.shared;
+  const readOnly = coordinator?.sessionEditable === false || coordinator?.editable === false;
+  const acceptedDiagnostics = useMemo(() => d.snapshot && r.accepted.length
+    ? acceptedEconomicDiagnostics(d.snapshot.snapshot, r.accepted)
+    : [], [d.snapshot, r.accepted]);
   const coverage = useMemo(
     () =>
       buildFullCoverageSummary({
@@ -235,7 +242,7 @@ export function RebalancingPage() {
     ...(d.snapshot?.issues ?? []),
     ...(r.proposal?.exclusions.filter((i) => !i.code.startsWith('ACCEPTED_')) ??
       []),
-    ...d.acceptedSummary.diagnostics,
+    ...acceptedDiagnostics,
   ].sort((left, right) => d.compareSku(left.skuCode ?? '', right.skuCode ?? ''));
   const limitedSkuCount = r.proposal?.exclusions.filter(
     (issue) => issue.code === 'TRANSFER_SEARCH_LIMIT',
@@ -288,7 +295,7 @@ export function RebalancingPage() {
     }).catch((error: unknown) => setError(rebalanceMessage(error)));
   }
   function open(kind: 'accept' | 'revoke', ids: string[], hiddenLines = 0) {
-    if (busy) return;
+    if (busy || posting || readOnly) return;
     setError('');
     const show = (current: AppState, requireSavedSelection = false) => {
       if (
@@ -310,13 +317,8 @@ export function RebalancingPage() {
             )))
       )
         throw new Error(
-          'Выбор не сохранён. Отметьте позиции повторно и попробуйте принять их ещё раз.',
+          'Выбор не сохранён. Отметьте позиции повторно и попробуйте провести их ещё раз.',
         );
-      prepareAcceptedChange(current, {
-        kind,
-        ids: chosen,
-        expectedRevision: current.rebalance.acceptedRevision,
-      });
       setConfirmation({
         kind,
         ids: chosen,
@@ -352,19 +354,8 @@ export function RebalancingPage() {
       setError(rebalanceMessage(e));
     }
   }
-  const preview = useMemo(() => {
-    if (!confirmation) return null;
-    try {
-      return prepareAcceptedChange(state, confirmation);
-    } catch {
-      return null;
-    }
-  }, [state, confirmation]);
-  const previewDemand = useMemo(
-    () =>
-      preview ? derive({ ...state, ...preview.patch }).purchaseDemand : [],
-    [state, preview],
-  );
+  const confirmationCurrent = confirmation?.workspaceRevision === state.workspaceRevision &&
+    confirmation?.snapshotId === state.snapshotId && confirmation?.workspaceId === state.workspaceId;
   const confirmationSummary = useMemo(() => {
     if (!confirmation) return undefined;
     const ids = new Set(confirmation.ids);
@@ -414,33 +405,30 @@ export function RebalancingPage() {
     d.snapshot,
   ]);
   async function confirm() {
-    if (!confirmation || busy) return;
+    if (!confirmation || busy || posting || saving || readOnly || !confirmationCurrent) return;
     setBusy(true);
     setError('');
     try {
-      let changes: string[] = [];
-      await save((s) => {
+      const post = (s: AppState) => {
         if (
           s.workspaceId !== confirmation.workspaceId ||
-          s.workspaceRevision !== confirmation.workspaceRevision ||
           s.snapshotId !== confirmation.snapshotId ||
           s.rebalance.proposal?.runId !== confirmation.runId
         )
           throw new Error('REVISION_CONFLICT');
         const { patch } = prepareAcceptedChange(s, confirmation);
-        const after = derive({ ...s, ...patch }).projection.orders;
-        const changed = changedOrderIds(derive(s).projection.orders, after);
-        changes = after.filter(({ id }) => changed.has(id)).map(({ id }) => id);
         return {
           ...patch,
-          toast:
-            confirmation.kind === 'accept'
-              ? 'Перемещения приняты. Потребность и заказы пересчитаны.'
-              : 'Принятие отменено. Потребность пересчитана.',
+          toast: confirmation.kind === 'accept' ? 'Перемещения проведены.' : 'Проведение отменено.',
         };
+      };
+      if (store.postTransfers) await store.postTransfers(confirmation.workspaceRevision, post);
+      else await save((s) => {
+        if (s.workspaceRevision !== confirmation.workspaceRevision)
+          throw new Error('REVISION_CONFLICT');
+        return post(s);
       });
       setConfirmation(null);
-      setAffectedOrders(changes);
       if (confirmation.kind === 'accept') setAcceptanceCompleted((n) => n + 1);
     } catch (e) {
       setError(rebalanceMessage(e));
@@ -502,7 +490,7 @@ export function RebalancingPage() {
         config: r.config,
         proposal: r.proposal,
         accepted: r.accepted,
-        purchaseDemand: d.purchaseDemand,
+        purchaseDemand: pendingOrders ? purchasingWithPostedTransfers(state, d.originalDemand) : d.purchaseDemand,
         issues: snapshot.issues,
         workspaceId: state.workspaceId,
         exportedAt: new Date().toISOString(),
@@ -614,7 +602,7 @@ export function RebalancingPage() {
                 routes: 'Маршруты',
                 conditions: 'Условия',
                 results: 'Результаты',
-                accepted: 'Принятые',
+                accepted: 'Проведённые',
               }[tab]
             }
           </button>
@@ -625,8 +613,7 @@ export function RebalancingPage() {
           <p className="eyebrow">Внутренние перемещения</p>
           <h1>Перемещения</h1>
           <p>
-            Примите конкретные перемещения, чтобы учесть их при формировании
-            заказов.
+            Отметьте и проведите нужные строки. Затем пересчитайте заказы на вкладке «Заказы».
           </p>
         </div>
         <div className="rebalance-header-actions">
@@ -640,7 +627,7 @@ export function RebalancingPage() {
           <Button
             onClick={() => void calculate()}
             aria-busy={busy}
-            disabled={busy || saving || !d.snapshot}
+            disabled={busy || saving || readOnly || !d.snapshot}
           >
             <BrandIcon name="play" />{' '}
             {busy ? 'Сохранение…' : 'Рассчитать перемещения'}
@@ -659,7 +646,7 @@ export function RebalancingPage() {
               'Нет расчёта'
             )
           }
-          note="Весь план · непринятые предложения · цены MIN/MAX"
+          note="Весь план · черновик · цены MIN/MAX"
         />
         <MetricCard
           label="Не распределено"
@@ -689,7 +676,7 @@ export function RebalancingPage() {
           note={`${coverage.skipped.skuCount} SKU · остаток после предложений`}
         />
         <MetricCard
-          label="Принято на сумму"
+          label="Проведено на сумму"
           icon="check"
           tone="success"
           value={
@@ -701,18 +688,14 @@ export function RebalancingPage() {
         />
       </div>
       {error && !confirmation && <Alert tone="danger">{error}</Alert>}
-      {affectedOrders.length > 0 && <Button className="secondary"
-        onClick={() => set((current) => ({
-          page: 'orders',
-          uiPreferences: {
-            ...current.uiPreferences, 'orders:affected': affectedOrders,
-            'orders:query': '', 'orders:reviewOnly': false, 'orders:belowThreshold': true,
-          },
-        }))}>К изменившимся заказам ({affectedOrders.length})</Button>}
+      {pendingOrders && <Alert>
+        Есть новые перемещения для заказов.{' '}
+        <button className="link" onClick={() => set({ page: 'orders' })}>К заказам</button>
+      </Alert>}
       {stale && (
         <Alert tone="warning">
           Предложения устарели после изменения условий. Выполните новый расчёт.
-          Принятые перемещения продолжают учитываться.
+          Проведённые перемещения сохраняются.
         </Alert>
       )}
       {searchConditionsChanged && tab === 'results' && (
@@ -732,7 +715,7 @@ export function RebalancingPage() {
         id="rebalance-panel"
         aria-labelledby={`rebalance-tab-${tab}`}
       >
-        <fieldset className="workspace-controls" disabled={busy}>
+        <fieldset className="workspace-controls" disabled={busy || (posting && (tab === 'routes' || tab === 'conditions'))}>
           {tab === 'routes' && (
             <RoutesMatrix
               registry={registryDraft}
@@ -753,8 +736,8 @@ export function RebalancingPage() {
               filters={acceptedFilters}
               onFilters={changeAcceptedFilters}
               onRevoke={(ids, hiddenLines) => open('revoke', ids, hiddenLines)}
-              busy={busy}
-              saving={Boolean(saving)}
+              busy={busy || posting}
+              saving={Boolean(saving || readOnly)}
               error={confirmation ? '' : error}
               onExport={acceptedWorkbook}
               onExportCsv={acceptedCsv}
@@ -824,8 +807,8 @@ export function RebalancingPage() {
                     onEditQuantity={editQuantity}
                     quantityDetails={quantityDetails}
                     stale={stale}
-                    busy={busy}
-                    acceptingDisabled={Boolean(saving)}
+                    busy={busy || posting || readOnly}
+                    acceptingDisabled={Boolean(saving || readOnly)}
                     error={confirmation ? '' : error}
                   />
                 </>
@@ -888,25 +871,22 @@ export function RebalancingPage() {
           )}
         </fieldset>
       </div>
-      {confirmation && preview && (
+      {confirmation && (confirmationCurrent || busy) && (
         <AcceptTransfersDialog
           kind={confirmation.kind}
           count={confirmation.ids.length}
           hiddenLines={confirmation.hiddenLines}
-          clearedChecks={state.reviewedOrderIds.length - (preview.patch.reviewedOrderIds ?? state.reviewedOrderIds).length}
           scopeSummary={confirmationSummary}
-          before={d.purchaseDemand}
-          after={previewDemand}
-          clearedEdits={preview.clearedEditCount}
           busy={busy}
+          blocked={Boolean(saving)}
           error={error}
           onConfirm={confirm}
           onClose={() => setConfirmation(null)}
         />
       )}
-      {confirmation && !preview && (
+      {confirmation && !confirmationCurrent && !busy && (
         <Alert tone="danger">
-          Подтверждение устарело.{' '}
+          {error || 'Подтверждение устарело. Проверьте актуальные строки.'}{' '}
           <button className="link" onClick={() => setConfirmation(null)}>
             Закрыть подтверждение
           </button>

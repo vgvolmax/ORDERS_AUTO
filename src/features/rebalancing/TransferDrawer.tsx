@@ -128,8 +128,8 @@ export function TransferDrawer({
   const hiddenSelectedCount = doc.lines.filter((line) => line.decision === 'PROPOSED' && line.selected).length
     - routeSelected.length;
   const acceptLabel = query.trim()
-    ? `Принять выбранные по фильтру (${routeSelected.length})`
-    : `Принять выбранные в перемещении (${routeSelected.length})`;
+    ? `Провести выбранные по фильтру (${routeSelected.length})`
+    : `Провести выбранные в перемещении (${routeSelected.length})`;
   const disabled = stale || busy;
   const summary = summarizeTransferDocuments([doc]);
   const selectedAmount = summarizeTransferDocuments([
@@ -166,7 +166,7 @@ export function TransferDrawer({
               {doc.fromName} → {doc.toName}
             </h2>
             <p>
-              {doc.skuCount} SKU · Принято строк: {summary.acceptedCount} из{' '}
+              {doc.skuCount} SKU · Проведено строк: {summary.acceptedCount} из{' '}
               {summary.activeCount}
             </p>
           </div>
@@ -175,13 +175,13 @@ export function TransferDrawer({
               <small>Всего в перемещении</small>
               <strong>{amount(summary.totalAmount)}</strong>
             </div>
-            <div aria-label="Принято на сумму в перемещении">
-              <small>Принято в перемещении</small>
+            <div aria-label="Проведено на сумму в перемещении">
+              <small>Проведено в перемещении</small>
               <strong>{amount(summary.acceptedAmount)}</strong>
             </div>
             <div aria-label="Выбрано на сумму в перемещении">
               <small>
-                {hasProposals ? 'К принятию' : 'К отмене'} по поиску ·{' '}
+                {hasProposals ? 'К проведению' : 'К отмене'} по поиску ·{' '}
                 {hasProposals ? routeSelected.length : revokeIds.length} поз.
               </small>
               <strong>
@@ -196,7 +196,7 @@ export function TransferDrawer({
         {stale && (
           <Alert tone="warning">
             Предложения устарели. Закройте карточку и рассчитайте перемещения
-            заново. Принятые строки продолжают учитываться.
+            заново. Проведённые строки продолжают учитываться.
           </Alert>
         )}
         {error && <Alert tone="danger">{error}</Alert>}
@@ -253,13 +253,13 @@ export function TransferDrawer({
                   );
                 }}
               />
-              Принятые по поиску ({acceptedRows.length})
+              Проведённые по поиску ({acceptedRows.length})
             </label>
           )}
           <span aria-live="polite">Позиций по поиску: {rows.length}</span>
         </div>
         <p className="transfer-stock-help">
-          Предложено: сейчас → после строки. Принято: по отчёту → с принятыми.
+          Предложено: сейчас → после строки. Проведено: по отчёту → с принятыми.
           Цена MIN/MAX — справочная.
         </p>
         <div className="transfer-table-frame">
@@ -283,7 +283,7 @@ export function TransferDrawer({
                     onRevokeMany ? (
                       <input
                         type="checkbox"
-                        aria-label={`Выбрать принятое перемещение ${l.skuCode} ${doc.fromName} → ${doc.toName}`}
+                        aria-label={`Выбрать проведённое перемещение ${l.skuCode} ${doc.fromName} → ${doc.toName}`}
                         checked={acceptedSelected.has(l.transferId!)}
                         disabled={busy}
                         onChange={(e) =>
@@ -423,7 +423,7 @@ export function TransferDrawer({
                           className="link"
                           disabled={busy}
                           aria-label={[
-                            'Отменить принятие',
+                            'Отменить проведение',
                             l.skuCode,
                             doc.fromName,
                             '→',
@@ -431,7 +431,7 @@ export function TransferDrawer({
                           ].join(' ')}
                           onClick={() => onRevoke(l.transferId!)}
                         >
-                          Отменить принятие
+                          Отменить проведение
                         </button>
                       )
                     ) : (
@@ -471,7 +471,7 @@ export function TransferDrawer({
         </div>
         <p className="transfer-scope-note">
           {hasProposals &&
-            'Принятие — все отмеченные позиции текущего поиска, включая строки за пределами экрана. '}
+            'Проведение — все отмеченные позиции текущего поиска, включая строки за пределами экрана. '}
           {onExportWorkbook && onExport
             ? 'Excel и CSV содержат принятые позиции всего перемещения.'
             : onExportWorkbook
@@ -490,9 +490,9 @@ export function TransferDrawer({
           <div className="transfer-selection-summary">
             {hasProposals && (
               <>
-                <strong>Выбрано к принятию: {routeSelected.length}</strong>
+                <strong>Выбрано к проведению: {routeSelected.length}</strong>
                 <span>{amount(selectedAmount)}</span>
-                {hiddenSelectedCount > 0 && <small role="status">Скрыто фильтром: {hiddenSelectedCount} · не войдут в принятие</small>}
+                {hiddenSelectedCount > 0 && <small role="status">Скрыто фильтром: {hiddenSelectedCount} · не войдут в проведение</small>}
               </>
             )}
             {onRevokeMany && (

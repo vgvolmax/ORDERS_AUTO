@@ -1,3 +1,7 @@
+import {
+  activeTransferPosting, ordersNeedRecalculation, recalculateMessage,
+} from '../../domain/transferPosting';
+import { prepareOrderRecalculation } from '../../app/rebalanceActions';
 import { moneySum } from '../../domain/money';
 import type { OrderLine } from '../../domain/types';
 import { WorkspaceConflictError } from '../../domain/workspace';
@@ -47,6 +51,16 @@ const staleExportMessage =
 
 class StaleOrderExportError extends Error {}
 
+const workflowDate = new Intl.DateTimeFormat('ru-RU', {
+  dateStyle: 'short',
+  timeStyle: 'short',
+});
+function workflowTime(at?: string) {
+  return at && Number.isFinite(Date.parse(at))
+    ? <time dateTime={at}>{workflowDate.format(new Date(at))}</time>
+    : '—';
+}
+
 function renderOrderMovement(line: OrderLine) {
   const transferCount = line.purchaseContext?.acceptedTransferIds.length;
   if (!transferCount) return null;
@@ -64,11 +78,16 @@ function renderOrderMovement(line: OrderLine) {
 export function OrdersPage({
   onReconcile,
 }: { onReconcile?: (orderIds: string[]) => void } = {}) {
-  const { state, set, commit, saving } = useStore();
+  const { state, set, commit, saving, shared } = useStore();
+  const staleOrders = ordersNeedRecalculation(state.rebalance);
+  const readOnly = shared?.sessionEditable === false || shared?.editable === false;
+  const orderActionsDisabled = Boolean(saving || staleOrders || readOnly);
+  const { postedAt, ordersApplied } = state.rebalance;
   const derived = useDerivedState(state);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedSupplier, setSelectedSupplier] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
+  const [recalculating, setRecalculating] = useState(false);
   const [exportError, setExportError] = useState('');
   const [pendingExport, setPendingExport] = useState<ExportRecord | null>(null);
   const [orderError, setOrderError] = useState('');
@@ -125,7 +144,7 @@ export function OrdersPage({
 
   // Global export actions always operate on the application projection. Search
   // and row-visibility controls are presentation filters only.
-  const exportable = orders.filter(isExportable);
+  const exportable = staleOrders ? [] : orders.filter(isExportable);
   const reviewedExportable = exportable.filter((order) => order.reviewed);
   const suppliers = [...new Set(visibleOrders.map((order) => order.supplier))];
   const branches = state.minMax!.branches;
@@ -165,6 +184,7 @@ export function OrdersPage({
     : [];
 
   async function verifyExportRevision(): Promise<void> {
+    if (staleOrders) throw new StaleOrderExportError(recalculateMessage);
     if (!commit) return;
     const active = await readActiveWorkspaceRevision();
     if (
@@ -189,7 +209,7 @@ export function OrdersPage({
         current.snapshotId !== state.snapshotId
       )
         throw new StaleOrderExportError('Активный сеанс сменился. Отметка о выгрузке не записана.');
-      const ids = derive(current)
+      const ids = ordersNeedRecalculation(current.rebalance) ? [] : derive(current)
         .projection.orders.filter(
           (o) =>
             payloads.has(o.id) &&
@@ -239,7 +259,7 @@ export function OrdersPage({
   }
 
   async function zip(mode: ExportMode, inFilter = false) {
-    if (pendingExport || busy || saving) return;
+    if (pendingExport || busy || orderActionsDisabled) return;
     const candidates = mode === 'REVIEWED' ? reviewedExportable : exportable;
     const target = inFilter ? candidates.filter((order) => visibleOrderIds.has(order.id)) : candidates;
     if (target.length === 0) return;
@@ -263,7 +283,7 @@ export function OrdersPage({
   }
 
   async function excel(supplier: string, mode: ExportMode) {
-    if (pendingExport || busy || saving) return;
+    if (pendingExport || busy || orderActionsDisabled) return;
     const supplierOrders = orders.filter(
       (order) =>
         order.supplier === supplier &&
@@ -311,6 +331,7 @@ export function OrdersPage({
         return;
       }
       const patch = (s: typeof state) => {
+        if (ordersNeedRecalculation(s.rebalance)) throw new WorkspaceConflictError(recalculateMessage);
         const current = derive(s).projection.orders.find(
           (o) => o.id === order.id,
         );
@@ -353,6 +374,7 @@ export function OrdersPage({
     const targetIds = new Set(orderIds);
     try {
       const patch = (current: typeof state) => {
+        if (ordersNeedRecalculation(current.rebalance)) throw new WorkspaceConflictError(recalculateMessage);
         const targets = derive(current).projection.orders.filter(
           (order) =>
             targetIds.has(order.id) &&
@@ -393,6 +415,7 @@ export function OrdersPage({
   async function setAllReviewed(orderIds: string[], reviewed: boolean): Promise<boolean> {
     setOrderError('');
     const patch = (current: typeof state) => {
+      if (ordersNeedRecalculation(current.rebalance)) throw new WorkspaceConflictError(recalculateMessage);
       if (current.workspaceId !== state.workspaceId || current.snapshotId !== state.snapshotId)
         throw new Error('Рабочий сеанс сменился.');
       const available = new Set(derive(current).projection.orders.map(({ id }) => id));
@@ -417,11 +440,43 @@ export function OrdersPage({
 
   const setReviewed = (orderId: string, reviewed: boolean) => setAllReviewed([orderId], reviewed);
 
+  async function recalculateOrders() {
+    if (!staleOrders || readOnly || busy || saving || recalculating) return;
+    setRecalculating(true);
+    setOrderError('');
+    try {
+      const patch = (current: typeof state) => {
+        if (current.workspaceId !== state.workspaceId ||
+            current.snapshotId !== state.snapshotId ||
+            current.rebalance.acceptedRevision !== state.rebalance.acceptedRevision ||
+            activeTransferPosting(current.rebalance))
+          throw new WorkspaceConflictError();
+        const result = prepareOrderRecalculation(current);
+        if (!result.patch.rebalance) return {};
+        const changed = result.affectedOrderIds.length;
+        const cleared = result.clearedEditCount;
+        return {
+          ...result.patch,
+          toast: `Заказы пересчитаны. Изменилось заказов · ${changed}.${
+            cleared > 0 ? ` Сброшено ручных количеств · ${cleared}.` : ''
+          }`,
+        };
+      };
+      if (commit) await commit(patch);
+      else set(patch);
+    } catch (error) {
+      setOrderError(error instanceof WorkspaceConflictError ? error.message
+        : 'Не удалось пересчитать заказы. Сохранён предыдущий расчёт.');
+    } finally {
+      setRecalculating(false);
+    }
+  }
+
   async function exportSingle(
     order: WorkflowOrder,
     allowBelowThreshold: boolean,
   ) {
-    if (pendingExport || busy || saving) return;
+    if (pendingExport || busy || orderActionsDisabled) return;
     setExportError('');
     const hardBlockers = order.blockers.filter(
       (blocker) => blocker !== 'Ниже минимальной суммы',
@@ -462,7 +517,7 @@ export function OrdersPage({
         </div>
         <div className="export-actions">
           <Button
-            disabled={exportable.length === 0 || Boolean(busy || saving || pendingExport)}
+            disabled={exportable.length === 0 || Boolean(busy || orderActionsDisabled || pendingExport)}
             onClick={() => zip('ALL')}
           >
             {busy || `ZIP по всей сети (${exportable.length})`}
@@ -470,7 +525,7 @@ export function OrdersPage({
           <Button
             className="secondary"
             disabled={
-              reviewedExportable.length === 0 || Boolean(busy || saving || pendingExport)
+              reviewedExportable.length === 0 || Boolean(busy || orderActionsDisabled || pendingExport)
             }
             onClick={() => zip('REVIEWED')}
           >
@@ -479,6 +534,22 @@ export function OrdersPage({
           <small className="muted">Сетевые выгрузки включают заказы вне фильтров матрицы.</small>
         </div>
       </header>
+      <section className={`order-transfer-status${staleOrders ? ' has-updates' : ''}`} aria-label="Перемещения в заказах">
+        <div role="status">
+          <strong>{staleOrders ? 'Есть новые перемещения' : 'Все проведённые перемещения учтены'}</strong>
+          <div className="order-transfer-dates">
+            <span>Последнее проведение · {workflowTime(postedAt)}</span>
+            <span>Последний пересчёт заказов · {workflowTime(ordersApplied?.at)}</span>
+          </div>
+          {staleOrders && <small>Показан предыдущий расчёт. Для проверки и выгрузки пересчитайте заказы.</small>}
+        </div>
+        {staleOrders && !readOnly && (
+          <Button disabled={Boolean(saving || busy || recalculating)} aria-busy={recalculating}
+            onClick={() => void recalculateOrders()}>
+            {recalculating ? 'Пересчитываем заказы…' : 'Пересчитать заказы'}
+          </Button>
+        )}
+      </section>
       {exportRecovery}
       {orderError && !selected && !selectedSupplier && <Alert tone="danger">{orderError}</Alert>}
       <PurchasingDataAlert issues={derived.projection.dataIssues} />
@@ -495,6 +566,7 @@ export function OrdersPage({
       <div className="order-filter-grid">
         <ThresholdControls
           settings={state.settings}
+          disabled={staleOrders || readOnly || Boolean(activeTransferPosting(state.rebalance))}
           onChange={async (settings) => {
             const patch = { settings };
             if (commit) await commit(patch);
@@ -517,7 +589,7 @@ export function OrdersPage({
             <input type="checkbox" checked={reviewOnly} onChange={(event) => setReviewOnly(event.target.checked)} />
             К проверке
           </label>
-          {reviewOnly && <Button className="secondary" disabled={!visibleReviewIds.length || saving}
+          {reviewOnly && <Button className="secondary" disabled={!visibleReviewIds.length || orderActionsDisabled}
             onClick={() => void setAllReviewed(visibleReviewIds, true)}>
             Отметить по фильтру ({visibleReviewIds.length})
           </Button>}
@@ -525,7 +597,7 @@ export function OrdersPage({
             Изменившиеся заказы ({affected.length}) · снять фильтр
           </Button>}
           {(supplierQuery || reviewOnly || affected.length > 0) && <Button className="secondary"
-            disabled={Boolean(busy || saving || pendingExport) || !exportable.some(({ id }) => visibleOrderIds.has(id))}
+            disabled={Boolean(busy || orderActionsDisabled || pendingExport) || !exportable.some(({ id }) => visibleOrderIds.has(id))}
             onClick={() => void zip('ALL', true)}>ZIP по фильтру</Button>}
           <span>
             В матрице: <strong>{visibleOrders.length}</strong> заказов
@@ -747,7 +819,7 @@ export function OrdersPage({
                           className="secondary"
                           disabled={
                             supplierExportable.length === 0 ||
-                            Boolean(busy || saving || pendingExport)
+                            Boolean(busy || orderActionsDisabled || pendingExport)
                           }
                           onClick={() => excel(supplier, 'ALL')}
                         >
@@ -757,7 +829,7 @@ export function OrdersPage({
                           className="secondary"
                           disabled={
                             supplierReviewedExportable.length === 0 ||
-                            Boolean(busy || saving || pendingExport)
+                            Boolean(busy || orderActionsDisabled || pendingExport)
                           }
                           onClick={() => excel(supplier, 'REVIEWED')}
                         >
@@ -803,7 +875,7 @@ export function OrdersPage({
           }}
           reviewQueue={reviewOnly}
           exportDisabled={Boolean(pendingExport)}
-          saving={Boolean(busy || saving)}
+          saving={Boolean(busy || orderActionsDisabled)}
           renderMovement={renderOrderMovement}
           onClose={() => setSelectedId(null)}
           onEdit={(skuCode, _branch, qty) => editOrder(selected, skuCode, qty)}
@@ -828,9 +900,9 @@ export function OrdersPage({
       {selectedSupplier && selectedSupplierOrders.length > 0 && (
         <SupplierOrdersDrawer
           supplier={selectedSupplier}
-          feedback={orderError}
+          feedback={orderError || (staleOrders ? recalculateMessage : '')}
           dataIssues={derived.projection.dataIssues}
-          saving={Boolean(busy || saving)}
+          saving={Boolean(busy || orderActionsDisabled)}
           renderMovement={renderOrderMovement}
           orders={selectedSupplierOrders}
           compareSku={derived.compareSku}
@@ -868,7 +940,7 @@ export function OrdersPage({
           onClose={() => { if (!saving) setExclusion(null); }}
           actions={<>
             <Button className="secondary" disabled={saving} onClick={() => setExclusion(null)}>Отмена</Button>
-            <Button disabled={saving} onClick={() => void setSkuExcluded(exclusion.orderIds, exclusion.skuCode, exclusion.excluded)}>
+            <Button disabled={orderActionsDisabled} onClick={() => void setSkuExcluded(exclusion.orderIds, exclusion.skuCode, exclusion.excluded)}>
               {exclusion.excluded ? 'Исключить' : 'Восстановить'}
             </Button>
           </>}>

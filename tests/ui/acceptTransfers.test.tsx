@@ -46,22 +46,17 @@ it('shows the selected route, SKU count and amount in the acceptance confirmatio
   );
   fireEvent.click(
     within(drawer).getByRole('button', {
-      name: /Принять выбранные в перемещении/,
+      name: /Провести выбранные в перемещении/,
     }),
   );
   const dialog = screen.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
   });
-  expect(dialog).toHaveTextContent('Донор: Донор А');
-  expect(dialog).toHaveTextContent('Получатели: Получатель');
-  expect(dialog).toHaveTextContent('SKU: 1');
-  expect(dialog).toHaveTextContent('Сумма:');
-  expect(
-    within(dialog).getByRole('group', { name: 'Изменение закупки' }),
-  ).toHaveTextContent('Было');
-  expect(
-    within(dialog).getByRole('group', { name: 'Изменение закупки' }),
-  ).toHaveTextContent('Станет');
+  expect(dialog).toHaveTextContent('Отправители · Донор А');
+  expect(dialog).toHaveTextContent('Получатели · Получатель');
+  expect(dialog).toHaveTextContent('SKU · 1');
+  expect(dialog).toHaveTextContent('Сумма по справочным ценам MIN/MAX');
+  expect(dialog).toHaveTextContent('пересчитайте заказы отдельно');
 });
 it('summarizes multiple selected donors and keeps missing prices unknown', () => {
   const initial = () => {
@@ -75,21 +70,17 @@ it('summarizes multiple selected donors and keeps missing prices unknown', () =>
     screen.getByRole('checkbox', { name: 'Выбрать видимые предложения' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Принять выбранные (2)' }),
+    screen.getByRole('button', { name: 'Провести выбранные (2)' }),
   );
   const dialog = screen.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
   });
-  expect(dialog).toHaveTextContent('Донор: Донор А, Донор Б');
-  expect(dialog).toHaveTextContent('Получатели: Получатель');
-  expect(dialog).toHaveTextContent('SKU: 1');
-  expect(dialog).toHaveTextContent('Сумма: Сумма неизвестна');
-  expect(dialog).toHaveTextContent('Без цены: 2');
-  const totals = within(dialog).getByRole('group', {
-    name: 'Изменение закупки',
-  });
-  expect(totals).toHaveTextContent('БылоСумма неизвестна');
-  expect(totals).toHaveTextContent('Станет0,00');
+  expect(dialog).toHaveTextContent('Отправители · Донор А, Донор Б');
+  expect(dialog).toHaveTextContent('Получатели · Получатель');
+  expect(dialog).toHaveTextContent('SKU · 1');
+  expect(dialog).toHaveTextContent('Сумма по справочным ценам MIN/MAX · неизвестна');
+  expect(dialog).toHaveTextContent('строк без цены: 2');
+
 });
 it('makes selection hidden by result filters explicit before a global acceptance', () => {
   render(<Harness />);
@@ -103,9 +94,9 @@ it('makes selection hidden by result filters explicit before a global acceptance
     { target: { value: 'Донор А' } },
   );
   expect(screen.getByText('По фильтру: 1 · Скрыто фильтрами: 1')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Принять выбранные по фильтру (1)' })).toBeEnabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Принять все выбранные (2, скрыто 1)' }));
-  expect(screen.getByRole('dialog')).toHaveTextContent('В подтверждение входят скрытые фильтрами строки: 1.');
+  expect(screen.getByRole('button', { name: 'Провести выбранные по фильтру (1)' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Провести все выбранные (2, скрыто 1)' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('Строки, скрытые фильтрами, тоже входят в эту операцию · 1');
 });
 it('selection is independent; accept subset, cancel dialog, accept rest, recalculate and revoke', async () => {
   render(<Harness />);
@@ -125,26 +116,26 @@ it('selection is independent; accept subset, cancel dialog, accept rest, recalcu
   const accept = () =>
     fireEvent.click(
       within(drawer).getByRole('button', {
-        name: /Принять выбранные в перемещении/,
+        name: /Провести выбранные в перемещении/,
       }),
     );
   accept();
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
+      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
     ).getByRole('button', { name: 'Отмена' }),
   );
   expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50');
   accept();
   let dialog = screen.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
   });
-  expect(dialog).toHaveTextContent('50 → 35');
+  expect(dialog).toHaveTextContent('Строк к проведению · 1');
   fireEvent.click(
-    within(dialog).getByRole('button', { name: 'Принять перемещения' }),
+    within(dialog).getByRole('button', { name: 'Провести перемещения' }),
   );
   await waitFor(() =>
-    expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('35'),
+    expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50'),
   );
   fireEvent.keyDown(document, { key: 'Escape' });
   drawer = open('Донор Б');
@@ -153,13 +144,13 @@ it('selection is independent; accept subset, cancel dialog, accept rest, recalcu
   );
   accept();
   dialog = screen.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
   });
   fireEvent.click(
-    within(dialog).getByRole('button', { name: 'Принять перемещения' }),
+    within(dialog).getByRole('button', { name: 'Провести перемещения' }),
   );
   await waitFor(() =>
-    expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('0'),
+    expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50'),
   );
   fireEvent.keyDown(document, { key: 'Escape' });
   fireEvent.click(
@@ -171,82 +162,33 @@ it('selection is independent; accept subset, cancel dialog, accept rest, recalcu
     ).toBeEnabled(),
   );
   drawer = open('Донор А');
-  expect(within(drawer).getByText('Принято')).toBeVisible();
+  expect(within(drawer).getByText('Проведено')).toBeVisible();
   fireEvent.click(
-    within(drawer).getByRole('button', { name: /Отменить принятие/ }),
+    within(drawer).getByRole('button', { name: /Отменить проведение/ }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Отменить принятие перемещения' }),
-    ).getByRole('button', { name: 'Отменить принятие' }),
+      screen.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
+    ).getByRole('button', { name: 'Отменить проведение' }),
   );
   await waitFor(() =>
-    expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('15'),
+    expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50'),
   );
 });
 
-it('compares large purchase reports in linear work and reuses the comparison while saving', () => {
-  const base = derive(rebalanceAppState()).purchaseDemand[0]!;
-  const size = 1000;
-  let keyReads = 0;
-  const before = Array.from({ length: size }, (_, i) => ({
-    ...base,
-    get skuCode() {
-      keyReads++;
-      return `SKU${i}`;
-    },
-    purchaseQty: 50,
-  }));
-  const after = Array.from({ length: size }, (_, i) => ({
-    ...base,
-    skuCode: `SKU${i}`,
-    purchaseQty: i === size - 1 ? 35 : 50,
-  }));
+it('summarizes a bulk posting without rendering a purchase preview and disables duplicate confirmation', () => {
   const props = {
     kind: 'accept' as const,
-    count: 1,
-    before,
-    after,
-    clearedEdits: 0,
+    count: 500,
     busy: false,
+    blocked: false,
     error: '',
     onConfirm: () => undefined,
     onClose: () => undefined,
   };
   const { rerender } = render(<AcceptTransfersDialog {...props} />);
-  expect(screen.getByRole('dialog')).toHaveTextContent('50 → 35');
-  expect(screen.getAllByRole('row')).toHaveLength(2);
-  // Count actual data reads instead of a machine-dependent time limit.
-  expect(keyReads).toBeLessThan(size * 10);
-  keyReads = 0;
+  expect(screen.getByRole('dialog')).toHaveTextContent('Строк к проведению · 500');
+  expect(screen.queryAllByRole('row')).toHaveLength(0);
   rerender(<AcceptTransfersDialog {...props} busy />);
-  expect(keyReads).toBe(0);
   expect(screen.getByRole('button', { name: 'Сохранение…' })).toBeDisabled();
-});
-
-it('keeps bulk acceptance previews bounded instead of rendering every changed purchase row', () => {
-  const base = derive(rebalanceAppState()).purchaseDemand[0]!;
-  const before = Array.from({ length: 500 }, (_, i) => ({
-    ...base,
-    skuCode: `SKU${i}`,
-    purchaseQty: 50,
-  }));
-  const after = before.map((line) => ({ ...line, purchaseQty: 35 }));
-  render(
-    <AcceptTransfersDialog
-      kind="accept"
-      count={500}
-      before={before}
-      after={after}
-      clearedEdits={0}
-      busy={false}
-      error=""
-      onConfirm={() => undefined}
-      onClose={() => undefined}
-    />,
-  );
-  expect(screen.getAllByRole('row').length).toBeLessThan(120);
-  expect(screen.getByRole('dialog')).toHaveTextContent(
-    'Изменённых строк закупки: 500',
-  );
 });

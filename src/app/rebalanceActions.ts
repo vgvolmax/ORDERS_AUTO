@@ -1,6 +1,6 @@
 import type { AppState } from './appStore';
 import { freezeAcceptedDocuments } from './acceptedDocumentContext';
-import { derive } from './selectors';
+import { derive, purchasingWithPostedTransfers } from './selectors';
 import { hasIncompatibleTransferQuantities } from './quantityPolicies';
 import {
   ALGORITHM_VERSION,
@@ -13,6 +13,7 @@ import {
   type RebalanceProposal,
 } from '../domain/rebalancing';
 import { buildAcceptedTransferStatePatch } from '../domain/rebalanceWorkflow';
+import { ordersNeedRecalculation } from '../domain/transferPosting';
 import {
   assertEditableTransferQuantity,
   type TransferQuantityInput,
@@ -88,7 +89,8 @@ export function prepareAcceptedChange(
     ids: string[];
     expectedRevision: number;
   },
-) {
+  at = new Date().toISOString(),
+): { patch: Partial<AppState> } {
   const previous = derive(state),
     snapshot = previous.snapshot?.snapshot;
   if (!snapshot) throw new Error('Сначала загрузите оба отчёта');
@@ -98,11 +100,11 @@ export function prepareAcceptedChange(
     currentRevision: state.rebalance.acceptedRevision,
     expectedRevision: command.expectedRevision,
   };
+  const selected = new Set(command.ids);
   if (command.kind === 'accept' && !state.rebalance.proposal)
     throw new RebalanceError('STALE_PROPOSAL');
   if (command.kind === 'accept') {
     const proposal = state.rebalance.proposal!;
-    const selected = new Set(command.ids);
     const accepted = new Set(
       state.rebalance.accepted
         .filter((a) => a.sourceRunId === proposal.runId)
@@ -127,36 +129,48 @@ export function prepareAcceptedChange(
             config: state.rebalance.config,
             rejectedLineIds: state.rebalance.rejectedLineIds,
           },
-          acceptedAt: new Date().toISOString(),
+          acceptedAt: at,
           transferIdBySourceLineId: Object.fromEntries(
             command.ids.map((id) => [id, crypto.randomUUID()]),
           ),
         })
       : revokeTransfers({ ...common, transferIds: command.ids });
-  if (change.nextRevision === state.rebalance.acceptedRevision)
-    return {
-      patch: {},
-      clearedEditCount: 0,
-      affectedOrderIds: [],
-      diagnostics: change.diagnostics,
-    };
+  if (change.nextRevision === state.rebalance.acceptedRevision) return { patch: {} };
+  const old = state.rebalance;
+  const ordersApplied = ordersNeedRecalculation(old) ? old.ordersApplied! : {
+    ...old.ordersApplied,
+    revision: old.acceptedRevision,
+    transfers: old.accepted,
+  };
   const rebalance = {
     ...state.rebalance,
     accepted: freezeAcceptedDocuments(state, change.nextAccepted),
     acceptedRevision: change.nextRevision,
+    postedAt: at,
+    ordersApplied,
     selectedLineIds:
       command.kind === 'accept'
         ? state.rebalance.selectedLineIds.filter(
-            (id) => !command.ids.includes(id),
+            (id) => !selected.has(id),
           )
         : state.rebalance.selectedLineIds,
   };
-  const next = derive({ ...state, rebalance });
+  return { patch: { rebalance } };
+}
+
+export function prepareOrderRecalculation(state: AppState, at = new Date().toISOString()) {
+  if (!ordersNeedRecalculation(state.rebalance))
+    return { patch: {}, clearedEditCount: 0, affectedOrderIds: [] };
+  const previous = derive(state);
+  const rebalance = {
+    ...state.rebalance,
+    ordersApplied: { revision: state.rebalance.acceptedRevision, at },
+  };
   const workflow = buildAcceptedTransferStatePatch({
     previousDemand: previous.purchaseDemand,
-    nextDemand: next.purchaseDemand,
+    nextDemand: purchasingWithPostedTransfers(state, previous.originalDemand),
     previousProjection: previous.projection,
-    resolutions: next.resolutions,
+    resolutions: previous.resolutions,
     settings: state.settings,
     edits: state.edits,
     reviewedOrderIds: state.reviewedOrderIds,
@@ -171,6 +185,5 @@ export function prepareAcceptedChange(
     },
     clearedEditCount: workflow.clearedEditCount,
     affectedOrderIds: workflow.affectedOrderIds,
-    diagnostics: change.diagnostics,
   };
 }

@@ -18,8 +18,8 @@ import {
 import { App } from '../../src/app/App';
 import { StoreContext } from '../../src/app/appStore';
 import { ImportPage } from '../../src/features/import/ImportPage';
-import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
-import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { createProposal } from '../../src/app/rebalanceActions';
+import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
 import { workspaceFromState } from '../../src/app/workspaceSession';
 import { baseState, renderWithStore } from './renderWithStore';
 import {
@@ -204,7 +204,7 @@ describe('import workflow', () => {
     initial.minMax!.branchStocks[1]!.stock = 60;
     const proposal = createProposal(initial);
     initial.rebalance.proposal = proposal;
-    const { patch } = prepareAcceptedChange(initial, {
+    const { patch } = appliedPosting(initial, {
       kind: 'accept',
       ids: [proposal.transfers[0]!.sourceLineId],
       expectedRevision: 0,

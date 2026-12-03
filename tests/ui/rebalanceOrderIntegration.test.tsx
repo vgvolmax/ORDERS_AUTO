@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { render } from '@testing-library/react';
+import { StoreContext } from '../../src/app/appStore';
 import { fireEvent, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import * as rebalancing from '../../src/domain/rebalancing';
@@ -8,7 +11,7 @@ import {
   createProposal,
   prepareAcceptedChange,
 } from '../../src/app/rebalanceActions';
-import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
 import { renderWithStore } from './renderWithStore';
 function accepted(full = false) {
   let s = rebalanceAppState();
@@ -19,7 +22,7 @@ function accepted(full = false) {
   s.rebalance.proposal = createProposal(s);
   return {
     ...s,
-    ...prepareAcceptedChange(s, {
+    ...appliedPosting(s, {
       kind: 'accept',
       ids: [s.rebalance.proposal.transfers[0]!.sourceLineId],
       expectedRevision: 0,
@@ -38,7 +41,7 @@ it('shows effective need and status, with baseline and accepted movement in a co
   expect(indicator).toHaveTextContent('Перемещения(1)');
   expect(indicator).toHaveAttribute(
     'title',
-    'Потребность с учётом принятых перемещений: 1',
+    'Перемещений учтено в потребности · 1',
   );
   fireEvent.click(
     within(row).getByRole('button', { name: /Учтённые перемещения/ }),
@@ -102,4 +105,38 @@ it('shows movement counts in both order views before calculating popup details',
   } finally {
     summary.mockRestore();
   }
+});
+
+it('shows posted time and gates review and export until one explicit recalculation', () => {
+  const initial = rebalanceAppState();
+  initial.rebalance.proposal = createProposal(initial);
+  const at = '2026-12-03T08:42:00.000Z';
+  const state = {
+    ...initial,
+    ...prepareAcceptedChange(initial, {
+      kind: 'accept',
+      ids: [initial.rebalance.proposal.transfers[0]!.sourceLineId],
+      expectedRevision: 0,
+    }, at).patch,
+  };
+  function Harness() {
+    const [current, update] = useState(state);
+    return <StoreContext.Provider value={{
+      state: current,
+      set: (patch) => update((before) => ({ ...before, ...(typeof patch === 'function' ? patch(before) : patch) })),
+    }}><OrdersPage /></StoreContext.Provider>;
+  }
+  render(<Harness />);
+  const status = screen.getByRole('region', { name: 'Перемещения в заказах' });
+  expect(status.querySelector('time')).toHaveAttribute('datetime', at);
+  expect(status).toHaveTextContent('Есть новые перемещения');
+  expect(screen.getByRole('button', { name: /ZIP по всей сети/ })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: /SKU · Готов/ }));
+  expect(screen.getByRole('switch', { name: 'Заказ проверен' })).toBeDisabled();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(within(status).getByRole('button', { name: 'Пересчитать заказы' }));
+  expect(status).toHaveTextContent('Все проведённые перемещения учтены');
+  expect(status.querySelectorAll('time')).toHaveLength(2);
+  expect(within(status).queryByRole('button', { name: 'Пересчитать заказы' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /ZIP по всей сети/ })).toBeEnabled();
 });

@@ -188,7 +188,13 @@ async function decompress(payload: string): Promise<Uint8Array[]> {
   }
 }
 
-async function decode<T>(records: readonly PayloadRow[], fields?: readonly string[]): Promise<T | null> {
+type DecodedSections = Map<string | null, { ids: string[]; json: string }>;
+const decodedSections = new WeakMap<object, DecodedSections>();
+
+async function decode<T>(
+  records: readonly PayloadRow[], fields?: readonly string[], sectionsRead?: DecodedSections,
+  previous?: DecodedSections,
+): Promise<T | null> {
   const rows = new Map(records.map(({ id, values }) => [id, values.payload]));
   const payload = rows.get(payloadHeaderId);
   if (payload === undefined) return null;
@@ -197,15 +203,23 @@ async function decode<T>(records: readonly PayloadRow[], fields?: readonly strin
     const entries: Array<[string, unknown]> = [];
     for (const [name, ids] of sections) {
       if (fields && name !== null && !fields.includes(name)) continue;
-      const reader = new TextDecoder('utf-8', { fatal: true });
-      const parts: string[] = [];
-      for (const id of ids) {
-        const block = rows.get(id);
-        if (block === undefined) throw corrupt();
-        for (const part of await decompress(block)) parts.push(reader.decode(part, { stream: true }));
+      const cached = previous?.get(name);
+      let json: string;
+      if (cached?.ids.length === ids.length && ids.every((id, i) => id === cached.ids[i])) {
+        json = cached.json;
+      } else {
+        const reader = new TextDecoder('utf-8', { fatal: true });
+        const parts: string[] = [];
+        for (const id of ids) {
+          const block = rows.get(id);
+          if (block === undefined) throw corrupt();
+          for (const part of await decompress(block)) parts.push(reader.decode(part, { stream: true }));
+        }
+        parts.push(reader.decode());
+        json = parts.join('');
       }
-      parts.push(reader.decode());
-      const value: unknown = JSON.parse(parts.join(''));
+      sectionsRead?.set(name, { ids, json });
+      const value: unknown = JSON.parse(json);
       if (name === null) return value as T;
       entries.push([name, value]);
     }
@@ -213,6 +227,18 @@ async function decode<T>(records: readonly PayloadRow[], fields?: readonly strin
   } catch (error) {
     throw corrupt(error);
   }
+}
+
+async function decodedSnapshot<T>(
+  snapshot: Omit<PayloadSnapshot<T>, 'value'>, fields?: readonly string[], previous?: PayloadSnapshot<T>,
+): Promise<PayloadSnapshot<T>> {
+  const read: DecodedSections = new Map();
+  const result = {
+    ...snapshot,
+    value: await decode<T>(snapshot.records, fields, read, previous && decodedSections.get(previous)),
+  };
+  decodedSections.set(result, read);
+  return result;
 }
 
 function requireSpace(size: number, rows: number): void {
@@ -241,11 +267,18 @@ function serializedSections(value: unknown): Array<[string | null, string]> {
 
 async function prepare(
   collection: Collection, value: unknown, current: readonly WorkingRecord[] = [],
+  previous?: { header: Header; sections: DecodedSections | undefined },
 ) {
   const byPayload = new Map(current.map(({ id, values }) => [values.payload, id]));
   const staged: SeedRecord[] = [];
   const sections: Section[] = [];
+  const previousIds = new Map(previous?.header.sections);
   for (const [name, json] of serializedSections(value)) {
+    const savedIds = previousIds.get(name);
+    if (savedIds && previous?.sections?.get(name)?.json === json) {
+      sections.push([name, savedIds]);
+      continue;
+    }
     const bytes = encoder.encode(json);
     const ids: string[] = [];
     for (let offset = 0; offset < bytes.length; offset += blockBytes) {
@@ -302,7 +335,39 @@ export async function readPayload<T>(
   api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, fields?: readonly string[],
 ): Promise<PayloadSnapshot<T>> {
   const snapshot = await readRecords(api, collection);
-  return { ...snapshot, value: await decode<T>(snapshot.records, fields) };
+  return decodedSnapshot<T>(snapshot, fields);
+}
+
+function precedingCursor(id: string): string | null {
+  const end = Number.parseInt(id.slice(-12), 16);
+  if (!end) return null;
+  return id.slice(0, -12) + (end - 1).toString(16).padStart(12, '0');
+}
+
+/** Match the active generation at the server, then reuse its immutable chunks locally. */
+export async function readUpdatedPayload<T>(
+  api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, previous: PayloadSnapshot<T>,
+): Promise<PayloadSnapshot<T>> {
+  const updated = await pinned(async () => {
+    const head = await api.read({ collection, limit: 1 });
+    const first = head.records[0];
+    if (head.document.id !== previous.document.id || first?.id !== payloadHeaderId) return null;
+    const ids = [...chunkIds(parseHeader(first.values.payload))];
+    const blocks = new Map(previous.records.map((record) => [record.id, record]));
+    const missing = ids.filter((id) => !blocks.has(id));
+    // When many chunks changed, a paged read is cheaper than requesting them individually.
+    if (missing.length > 8 || missing.some((id) => precedingCursor(id) === null)) return null;
+    const fetched = await Promise.all(missing.map(async (id) => {
+      const after = precedingCursor(id)!;
+      const page = await api.read({ collection, limit: 1, after, revision: head.document.revision });
+      return page.records.find((row) => row.id === id);
+    }));
+    if (fetched.some((row) => !row)) return null;
+    for (const row of fetched) if (row) blocks.set(row.id, row);
+    return { document: head.document, records: [first, ...ids.map((id) => blocks.get(id)!)] };
+  });
+  if (!updated) return readPayload<T>(api, collection);
+  return decodedSnapshot(updated, undefined, previous);
 }
 
 export async function readSourcePayload<T>(api: WorkingDocumentBridge, name: string): Promise<{
@@ -367,9 +432,10 @@ export async function savePayload<T>(
 ): Promise<number> {
   if (previous.document.role === 'view') throw new Error('Рабочий документ доступен только для просмотра.');
   const priorHeader = previous.records.find(({ id }) => id === payloadHeaderId);
-  const activeIds = priorHeader ? chunkIds(parseHeader(priorHeader.values.payload)) : new Set<string>();
+  const currentHeader = priorHeader && parseHeader(priorHeader.values.payload);
+  const activeIds = currentHeader ? chunkIds(currentHeader) : new Set<string>();
   const active = previous.records.filter(({ id }) => activeIds.has(id));
-  const next = await prepare(collection, value, active);
+  const next = await prepare(collection, value, active, currentHeader && { header: currentHeader, sections: decodedSections.get(previous) });
   if (priorHeader?.values.payload === next.payload) return priorHeader.fieldRevisions.payload ?? priorHeader.revision;
 
   const priorBytes = previous.records.reduce((total, row) => total + recordBytes(row.values.payload), 0);
