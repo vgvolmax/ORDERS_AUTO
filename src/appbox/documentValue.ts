@@ -117,7 +117,7 @@ function retryable(error: unknown): boolean {
   return typeof status !== 'number' || status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
-async function write(api: WorkingDocumentStore, command: Command) {
+async function write(api: WorkingDocumentStore, command: Command, beforeRetry?: () => Promise<void>) {
   try {
     return await api.command(command);
   } catch (error) {
@@ -125,6 +125,7 @@ async function write(api: WorkingDocumentStore, command: Command) {
     // The first write may have arrived before the retry. AppBox returns the same receipt for
     // the same command id and contents instead of applying the mutation twice.
     try {
+      await beforeRetry?.();
       return await api.command(command);
     } catch (outcome) {
       throw new UnknownWrite(outcome);
@@ -485,6 +486,7 @@ async function reclaimStaged(
 export async function savePayload<T>(
   api: WorkingDocumentStore, collection: Collection, previous: PayloadSnapshot<unknown>, value: T,
   awaitReceipt?: (replay: () => Promise<number | undefined>) => Promise<number>,
+  beforePublish?: () => Promise<void>,
 ): Promise<number> {
   if (previous.document.role === 'view') throw new Error('Рабочий документ доступен только для просмотра.');
   const plan = (snapshot: PayloadSnapshot<unknown>, fixed = false) => {
@@ -504,7 +506,7 @@ export async function savePayload<T>(
       next = await plan(previous, true);
     } else next = fixed;
   }
-  return publishGeneration(api, collection, previous.records, next, awaitReceipt);
+  return publishGeneration(api, collection, previous.records, next, awaitReceipt, beforePublish);
 }
 
 type Generation = ReturnType<typeof generation>;
@@ -624,6 +626,7 @@ async function alignRange(
 async function publishGeneration(
   api: WorkingDocumentStore, collection: Collection, records: WorkingRecord[], next: Generation,
   awaitReceipt?: (replay: () => Promise<number | undefined>) => Promise<number>,
+  beforePublish?: () => Promise<void>,
 ) {
   const priorHeader = records.find(({ id }) => id === payloadHeaderId);
   const activeIds = priorHeader && chunkIds(parseHeader(priorHeader.values.payload));
@@ -646,6 +649,7 @@ async function publishGeneration(
       const failed = result.find((outcome) => outcome.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
     }
+    await beforePublish?.();
   } catch (error) {
     await reclaimStaged(api, collection, attempted);
     throw error;
@@ -659,7 +663,7 @@ async function publishGeneration(
   } : { ...headerRecord, kind: 'insert', values: { payload: next.payload } };
   let revision: number;
   try {
-    const result = await write(api, command);
+    const result = await write(api, command, beforePublish);
     revision = result.revision;
   } catch (error) {
     if (!(error instanceof UnknownWrite)) {
@@ -676,6 +680,7 @@ async function publishGeneration(
       // Ask AppBox for the receipt using the original immutable command.
       try {
         revision = await awaitReceipt(async () => {
+          await beforePublish?.();
           try {
             return (await api.command(command)).revision;
           } catch (reason) {

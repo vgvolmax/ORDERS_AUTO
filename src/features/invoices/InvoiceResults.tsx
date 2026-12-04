@@ -282,7 +282,8 @@ export function InvoiceResults({
       key: 'item', header: 'Номенклатура', width: 'minmax(136px, 1.24fr)',
       render: (row) => <ItemName row={row} />,
     },
-    { key: 'unit', header: 'Ед.', width: '42px', render: (row) => row.unit || '—' },
+    { key: 'unit', header: 'Ед.', width: '42px', className: 'invoice-unit',
+      render: ({ unit }) => <span title={unit || undefined}>{unit || '—'}</span> },
     {
       key: 'qty', header: 'Количество', width: 'minmax(82px, .72fr)', className: 'num',
       render: (row) => (
@@ -677,7 +678,8 @@ const comparisonColumns: VirtualColumn<InvoiceComparisonRow>[] = [
     key: 'item', header: 'Номенклатура', width: 'minmax(115px, 1.25fr)', sticky: true,
     render: (row) => <ItemName row={row} />,
   },
-  { key: 'unit', header: 'Ед.', width: '36px', render: (row) => row.unit || '—' },
+  { key: 'unit', header: 'Ед.', width: '36px', className: 'invoice-unit',
+    render: ({ unit }) => <span title={unit || undefined}>{unit || '—'}</span> },
   {
     key: 'qty', header: 'Количество', width: 'minmax(74px, .7fr)', className: 'num',
     render: (row) => <OrderAndInvoiceValues order={row.orderQty} invoice={row.invoiceQty} format={fmtQty} />,

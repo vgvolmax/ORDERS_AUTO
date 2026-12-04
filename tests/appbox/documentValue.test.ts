@@ -12,6 +12,7 @@ import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceAc
 import { derive } from '../../src/app/selectors';
 import { stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import { createAutosaveLifecycle } from '../../src/appbox/autosaveLifecycle';
+import { historyOrderKey, type InvoiceHistoryRecord } from '../../src/domain/invoiceHistory';
 import { type SharedSupplierCatalog } from '../../src/domain/sharedSupplierCatalog';
 
 type Command = Parameters<WorkingDocumentBridge['command']>[0];
@@ -354,18 +355,57 @@ describe('AppBox supplier catalog editing', () => {
   });
 });
 
+function historyRecord(sourceId: string, at: string): InvoiceHistoryRecord {
+  const orderId = 'order';
+  return {
+    id: historyOrderKey(sourceId, [orderId]),
+    sourceId, basis: 'current', orderIds: [orderId],
+    revisions: [{
+      kind: 'closed', at, supplier: { name: 'Поставщик', inn: '7801000101' }, documents: [],
+      orders: [{ id: orderId, branch: 'Регион', exportedAt: null, positions: [{
+        key: 'row', skuCode: 'SKU', article: 'A', name: 'Товар', unit: 'шт',
+        requested: 2, invoiced: 0, outcome: 'full', reason: 'closed', stockStatus: 'BELOW_MIN', refusalAt: at,
+      }] }],
+    }],
+  };
+}
+
+test('blocks a competing order write while publishing invoice history and then releases the workspace', async () => {
+  const doc = memoryDocument();
+  doc.state.linked = false;
+  const work = workspaceFromState(createInitialState({ workspaceId: 'doc', workspaceRevision: 7 }));
+  doc.seed(await seedPayload('work', { workspace: work, files: [], catalog: null, catalogSource: null }));
+  const buyer = new OrdersDocument(doc.api);
+  const peer = new OrdersDocument(doc.api);
+  await buyer.loadSession();
+  await peer.loadSession();
+  const record = historyRecord('doc', '2026-12-03T08:42:00.000Z');
+  let checkedLock = false;
+  doc.state.fail = async ({ collection }, phase) => {
+    if (collection !== 'invoices' || phase !== 'before' || checkedLock) return;
+    checkedLock = true;
+    const locked = (await peer.load()).workspace!;
+    expect(locked.data.rebalance.transferPosting?.kind).toBe('invoiceHistory');
+    await expect(peer.save({ ...locked, revision: locked.revision + 1 }, locked.revision, []))
+      .rejects.toThrow('Сохраняется сверка');
+  };
+  await buyer.changeInvoiceHistory(() => ({ records: [record], result: undefined }), { workspaceId: 'doc', revision: 7 });
+  expect(checkedLock).toBe(true);
+  expect(await peer.loadInvoiceHistory()).toEqual([record]);
+  const unlocked = (await peer.load()).workspace!;
+  expect(unlocked.revision).toBe(9);
+  expect(unlocked.data.rebalance.transferPosting).toBeUndefined();
+  await peer.save({ ...unlocked, revision: 10 }, 9, []);
+});
+
 test('collects the team history through paginated session reads and prefers the original over a reimported copy', async () => {
-  const report = (sourceId: string, at: string) => ({
-    id: sourceId + ':order', sourceId, basis: 'current' as const, orderIds: ['order'],
-    revisions: [{ kind: 'reopened' as const, at }],
-  });
   const first = memoryDocument();
   const second = memoryDocument('second');
   const third = memoryDocument('third');
   first.state.team = true;
-  const original = report('second', '2026-11-25T09:00:00.000Z');
-  const unrelated = report('third', '2026-11-26T09:00:00.000Z');
-  const stale = report('second', '2026-11-19T09:00:00.000Z');
+  const original = historyRecord('second', '2026-11-25T09:00:00.000Z');
+  const unrelated = historyRecord('third', '2026-11-26T09:00:00.000Z');
+  const stale = historyRecord('second', '2026-11-19T09:00:00.000Z');
   first.seed(await seedPayload('invoices', [stale]));
   second.seed(await seedPayload('invoices', [original]));
   third.seed(await seedPayload('invoices', [unrelated]));

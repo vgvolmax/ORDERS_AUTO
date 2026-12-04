@@ -1,7 +1,20 @@
 import { ordersDocument, type InvoiceHistoryOverview } from '../appbox/ordersDocument';
 import { lastInvoiceHistoryDocuments, type InvoiceHistoryRecord } from '../domain/invoiceHistory';
 import { previewInvoiceHistory, type InvoiceHistoryImport } from '../domain/invoiceHistoryBackup';
+import { assertTransferPostingAvailable } from '../domain/transferPosting';
+import { WorkspaceConflictError, type ActiveWorkspace } from '../domain/workspace';
 import { db } from './db';
+
+const historyTransaction = (database: Awaited<ReturnType<typeof db>>) =>
+  database.transaction(['invoiceHistory', 'workspaceMeta', 'workspaces'], 'readwrite');
+
+async function checkWriteWorkspace(tx: ReturnType<typeof historyTransaction>, expected?: ActiveWorkspace) {
+  const active = await tx.objectStore('workspaceMeta').get('main');
+  if (expected && (active?.workspaceId !== expected.workspaceId || active.revision !== expected.revision))
+    throw new WorkspaceConflictError('Сеанс изменился при сохранении сверки. Проверьте заказы и повторите действие.');
+  const work = active && await tx.objectStore('workspaces').get(active.workspaceId);
+  if (work) assertTransferPostingAvailable(work.data.rebalance);
+}
 
 export async function loadInvoiceHistory(): Promise<InvoiceHistoryRecord[]> {
   const shared = ordersDocument();
@@ -14,9 +27,11 @@ export async function loadInvoiceHistory(): Promise<InvoiceHistoryRecord[]> {
   }
 }
 
-export async function loadInvoiceHistoryOverview(signal?: AbortSignal): Promise<InvoiceHistoryOverview> {
+export async function loadInvoiceHistoryOverview(
+  signal?: AbortSignal, refreshArchives?: boolean,
+): Promise<InvoiceHistoryOverview> {
   const shared = ordersDocument();
-  return shared ? shared.loadInvoiceHistoryOverview(signal) : { records: await loadInvoiceHistory() };
+  return shared ? shared.loadInvoiceHistoryOverview(signal, refreshArchives) : { records: await loadInvoiceHistory() };
 }
 
 export async function openInvoiceHistorySession(documentId: string) {
@@ -41,21 +56,24 @@ function validateAppend(records: InvoiceHistoryRecord[], record: InvoiceHistoryR
 }
 
 export async function appendInvoiceHistory(
-  record: InvoiceHistoryRecord, expectedRevisions: number,
+  record: InvoiceHistoryRecord, expectedRevisions: number, expectedWorkspace?: ActiveWorkspace,
 ): Promise<InvoiceHistoryRecord[]> {
   const shared = ordersDocument();
   if (shared) return shared.changeInvoiceHistory((records) => {
     validateAppend(records, record, expectedRevisions);
     const next = [...records.filter(({ id }) => id !== record.id), record];
     return { records: next, result: next };
-  });
+  }, expectedWorkspace);
   const database = await db();
   try {
-    const tx = database.transaction('invoiceHistory', 'readwrite');
-    const records = await tx.store.getAll();
-    try { validateAppend(records, record, expectedRevisions); }
-    catch (error) { await tx.done; throw error; }
-    await tx.store.put(record, record.id);
+    const tx = historyTransaction(database);
+    const store = tx.objectStore('invoiceHistory');
+    const records = await store.getAll();
+    try {
+      await checkWriteWorkspace(tx, expectedWorkspace);
+      validateAppend(records, record, expectedRevisions);
+    } catch (error) { await tx.done; throw error; }
+    await store.put(record, record.id);
     await tx.done;
     return [...records.filter(({ id }) => id !== record.id), record];
   } finally {
@@ -71,10 +89,13 @@ export async function restoreInvoiceHistory(incoming: InvoiceHistoryRecord[]): P
   });
   const database = await db();
   try {
-    const tx = database.transaction('invoiceHistory', 'readwrite');
-    const existing = await tx.store.getAll();
+    const tx = historyTransaction(database);
+    const store = tx.objectStore('invoiceHistory');
+    const existing = await store.getAll();
+    try { await checkWriteWorkspace(tx); }
+    catch (error) { await tx.done; throw error; }
     const result = previewInvoiceHistory(existing, incoming);
-    await Promise.all([...result.added.map((record) => tx.store.add(record, record.id)), tx.done]);
+    await Promise.all([...result.added.map((record) => store.add(record, record.id)), tx.done]);
     return result;
   } finally {
     database.close();

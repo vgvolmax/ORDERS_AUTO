@@ -26,13 +26,14 @@ type Ranking = keyof typeof rankings;
 const date = (value: string) => new Date(value).toLocaleDateString('ru-RU');
 
 export function InvoiceHistoryPanel({
-  records, backupRecords, workspaceName, loading, readOnly = false, sessionTitle, onReload, onRefresh, onOpen,
+  records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, sessionTitle, onReload, onRefresh, onOpen,
 }: {
   records: InvoiceHistoryRecord[];
   backupRecords: InvoiceHistoryRecord[];
   workspaceName?: string | undefined;
   loading: boolean;
   readOnly?: boolean;
+  writeBlocked?: boolean;
   sessionTitle: (record: InvoiceHistoryRecord) => string | undefined;
   onReload: () => void;
   onRefresh: (records: InvoiceHistoryRecord[]) => void;
@@ -122,7 +123,7 @@ export function InvoiceHistoryPanel({
   }
 
   async function readBackup(file: File) {
-    if (readOnly) return;
+    if (readOnly || writeBlocked) return;
     setError('');
     setNotice('');
     setBusy(true);
@@ -138,7 +139,7 @@ export function InvoiceHistoryPanel({
   }
 
   async function applyBackup() {
-    if (!restore || readOnly) return;
+    if (!restore || readOnly || writeBlocked) return;
     setBusy(true);
     setError('');
     try {
@@ -165,7 +166,7 @@ export function InvoiceHistoryPanel({
           {workspaceName ? 'Скачать JSON текущей сессии' : 'Скачать всю историю JSON'}
         </Button>
         {!readOnly && <>
-          <Button className="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>
+          <Button className="secondary" disabled={busy || writeBlocked} onClick={() => fileInput.current?.click()}>
             {workspaceName ? 'Восстановить в текущую сессию' : 'Восстановить из JSON'}
           </Button>
           <input ref={fileInput} hidden type="file" accept=".json,application/json" aria-label="Резервная копия истории"
@@ -236,7 +237,7 @@ export function InvoiceHistoryPanel({
     }} />}
     {!readOnly && restore && preview && <Dialog title="Восстановление истории" onClose={() => { if (!busy) setRestore(null); }} actions={<>
       <Button className="secondary" disabled={busy} onClick={() => setRestore(null)}>Закрыть</Button>
-      <Button disabled={busy || !preview.added.length} onClick={() => void applyBackup()}>Добавить записи</Button>
+      <Button disabled={busy || writeBlocked || !preview.added.length} onClick={() => void applyBackup()}>Добавить записи</Button>
     </>}>
       <p>Новых комплектов: {preview.added.length} · Повторов: {preview.duplicates} · Расхождений: {preview.conflicts.length}</p>
       {preview.conflicts.length > 0 && <Alert tone="warning">

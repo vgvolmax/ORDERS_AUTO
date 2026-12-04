@@ -3,16 +3,19 @@ import {
   type SharedSupplierCatalog,
 } from '../domain/sharedSupplierCatalog';
 import { applyCatalogChange, type CatalogBase, type CatalogChange } from '../domain/catalogChange';
+import { isInvoiceHistory } from '../domain/invoiceHistoryBackup';
 import type { InvoiceHistoryRecord } from '../domain/invoiceHistory';
 import type { SupplierCatalog } from '../domain/supplierCatalog';
 import { minMaxReportKey } from '../domain/minMaxReportKey';
 import type {
-  StoredWorkspace, WorkspaceData, RebalanceWorkspace, WorkspaceFile, WorkspaceView,
+  ActiveWorkspace, StoredWorkspace, WorkspaceData, RebalanceWorkspace, WorkspaceFile, WorkspaceView,
 } from '../domain/workspace';
 import { applyWorkspaceView, workspaceView, WorkspaceConflictError } from '../domain/workspace';
 import { stateFromWorkspace } from '../app/workspaceSession';
 import { prepareOrderRecalculation } from '../app/rebalanceActions';
-import { ordersNeedRecalculation } from '../domain/transferPosting';
+import {
+  activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation, postingTimeoutMs,
+} from '../domain/transferPosting';
 import { createInitialState } from '../app/initialState';
 import { createAutosaveLifecycle } from './autosaveLifecycle';
 import {
@@ -156,6 +159,21 @@ function payloadRevision(records: readonly WorkingRecord[]): number | null {
   return records.find(({ id }) => id === payloadHeaderId)?.fieldRevisions.payload ?? null;
 }
 
+const archiveCacheMs = 30_000;
+const archiveReadBatch = 6;
+const staleInvoiceSource = 'Сеанс изменился при сохранении сверки. Проверьте заказы и повторите действие.';
+
+function invoiceRecords(value: unknown): InvoiceHistoryRecord[] {
+  if (value === null) return [];
+  if (!isInvoiceHistory(value)) throw new PayloadCorruptionError();
+  return value;
+}
+
+function assertInvoiceWriteRole(document: DocSummary) {
+  if (document.role === 'view' || document.workspaceSessionRole === 'view')
+    throw new Error('История сверки доступна только для просмотра.');
+}
+
 export class OrdersDocument {
   readonly saves = createAutosaveLifecycle();
   private view: WorkspaceView | undefined;
@@ -172,6 +190,9 @@ export class OrdersDocument {
   private workspaceSessionRole?: DocSummary['workspaceSessionRole'];
   private currentDocumentId?: string;
   private invoiceSnapshots = new Map<string, { revision: number | null; records: InvoiceHistoryRecord[] }>();
+  private archiveInvoices = new Map<string, {
+    updatedAt: number; readAt: number; documentId: string; records: InvoiceHistoryRecord[];
+  }>();
   private reportKeys = new Map<string, string | null>();
   catalog: SupplierCatalog | null = null;
 
@@ -367,6 +388,8 @@ export class OrdersDocument {
     if (workspace.workspaceId !== snapshot.document.id ||
         (snapshot.workspace?.revision ?? -1) !== expected || workspace.revision !== expected + 1)
       throw new WorkspaceConflictError();
+    if (snapshot.workspace && activeTransferPosting(snapshot.workspace.data.rebalance)?.kind === 'invoiceHistory')
+      assertTransferPostingAvailable(snapshot.workspace.data.rebalance);
     await this.checkCatalog();
     if (catalog && this.source)
       throw new Error('Редактируйте подключённый справочник в его исходном документе AppBox.');
@@ -437,7 +460,7 @@ export class OrdersDocument {
   }
 
   async loadInvoiceHistory() {
-    return (await readPayload<InvoiceHistoryRecord[]>(this.api, 'invoices')).value ?? [];
+    return (await this.invoiceSnapshot(this.api)).records;
   }
 
   async listSessions(signal?: AbortSignal): Promise<WorkingSession[] | null> {
@@ -465,6 +488,7 @@ export class OrdersDocument {
 
   private async invoiceSnapshot(
     api: Pick<WorkingDocumentStore, 'read'>, signal?: AbortSignal,
+    initialHead?: Awaited<ReturnType<WorkingDocumentStore['read']>>,
   ) {
     const read = async (query: Parameters<WorkingDocumentStore['read']>[0]) => {
       signal?.throwIfAborted();
@@ -472,30 +496,43 @@ export class OrdersDocument {
       signal?.throwIfAborted();
       return page;
     };
-    const head = await read({ collection: 'invoices', limit: 1 });
+    const head = initialHead ?? await read({ collection: 'invoices', limit: 1 });
+    const revision = payloadRevision(head.records);
     const cached = this.invoiceSnapshots.get(head.document.id);
-    if (cached?.revision === payloadRevision(head.records))
-      return { document: head.document, records: cached.records };
-    const snapshot = await readPayload<InvoiceHistoryRecord[]>({ read }, 'invoices');
-    const records = snapshot.value ?? [];
-    if (!Array.isArray(records) || records.some(record => !record || typeof record.id !== 'string' ||
-      typeof record.sourceId !== 'string' || !Array.isArray(record.revisions))) throw new PayloadCorruptionError();
+    if (cached?.revision === revision) return { document: head.document, records: cached.records };
+    if (revision === null && head.records[0]?.id !== payloadHeaderId) {
+      this.invoiceSnapshots.set(head.document.id, { revision, records: [] });
+      return { document: head.document, records: [] };
+    }
+    const snapshot = await readPayload<unknown>({ read }, 'invoices');
+    const records = invoiceRecords(snapshot.value);
     this.invoiceSnapshots.set(snapshot.document.id, { revision: payloadRevision(snapshot.records), records });
     return { document: snapshot.document, records };
   }
 
-  async loadInvoiceHistoryOverview(signal?: AbortSignal): Promise<InvoiceHistoryOverview> {
-    const current = await this.invoiceSnapshot(this.api, signal);
-    const { records } = current;
-    const workspace = current.document.workspace;
-    if (!workspace) return { records };
-    const context = { name: workspace.name, currentDocumentId: current.document.id };
+  async loadInvoiceHistoryOverview(signal?: AbortSignal, refreshArchives = false): Promise<InvoiceHistoryOverview> {
+    signal?.throwIfAborted();
+    const head = await this.api.read({ collection: 'invoices', limit: 1 });
+    signal?.throwIfAborted();
+    const { document } = head;
+    const workspace = document.workspace;
+    if (!workspace) return { records: (await this.invoiceSnapshot(this.api, signal, head)).records };
+
+    const unreadableSessions: string[] = [];
+    const current = await this.invoiceSnapshot(this.api, signal, head).catch(() => {
+      signal?.throwIfAborted();
+      unreadableSessions.push(document.title);
+      return null;
+    });
+    const records = current?.records ?? [];
+    const context = { name: workspace.name, currentDocumentId: document.id };
     const { readSession } = this.api;
     const items = readSession ? await this.listSessions(signal) : null;
-    if (!items || !readSession) return { records, currentRecords: records, workspace: { ...context, sessions: null } };
+    const warnings = () => unreadableSessions.length ? { unreadableSessions } : {};
+    if (!items || !readSession)
+      return { records, currentRecords: records, workspace: { ...context, sessions: null, ...warnings() } };
 
     const sessions = new Map(items.map(({ id, title }) => [id, title]));
-    const unreadableSessions: string[] = [];
     const copies = new Map<string, { record: InvoiceHistoryRecord; documentId: string }>();
     const collect = (documentId: string, invoices: InvoiceHistoryRecord[]) => {
       for (const record of invoices) {
@@ -505,28 +542,46 @@ export class OrdersDocument {
           copies.set(record.id, { record, documentId });
       }
     };
-    collect(current.document.id, records);
-    const collectArchive = async (store: Pick<WorkingDocumentStore, 'read'>, title: string) => {
-      const snapshot = await this.invoiceSnapshot(store, signal).catch(() => {
+    collect(document.id, records);
+    const base = this.baseStore(document);
+    if (base && document.workspaceBase !== 'root') {
+      const root = await this.invoiceSnapshot(base, signal).catch(() => {
         signal?.throwIfAborted();
-        unreadableSessions.push(title);
+        unreadableSessions.push('База пространства');
         return null;
       });
-      if (snapshot) collect(snapshot.document.id, snapshot.records);
-    };
-    const base = this.baseStore(current.document);
-    if (base && current.document.workspaceBase !== 'root') {
-      await collectArchive(base, 'База пространства');
+      if (root) collect(root.document.id, root.records);
     }
-    for (const { id, title } of items) {
-      if (id === current.document.id) continue;
-      await collectArchive({
-        read: (query) => readSession.call(this.api, { ...query, documentId: id }),
-      }, title);
+    const archives = items.filter(({ id }) => id !== document.id);
+    for (const id of this.archiveInvoices.keys()) {
+      if (!sessions.has(id)) this.archiveInvoices.delete(id);
+    }
+    for (let offset = 0; offset < archives.length; offset += archiveReadBatch) {
+      const batch = await Promise.all(archives.slice(offset, offset + archiveReadBatch).map(async ({ id, title, updatedAt }) => {
+        const cached = this.archiveInvoices.get(id);
+        if (!refreshArchives && cached?.updatedAt === updatedAt && Date.now() - cached.readAt < archiveCacheMs)
+          return { snapshot: cached, title };
+        try {
+          const result = await this.invoiceSnapshot({
+            read: (query) => readSession.call(this.api, { ...query, documentId: id }),
+          }, signal);
+          const snapshot = { documentId: result.document.id, records: result.records };
+          this.archiveInvoices.set(id, { ...snapshot, updatedAt, readAt: Date.now() });
+          return { snapshot, title };
+        } catch {
+          signal?.throwIfAborted();
+          this.archiveInvoices.delete(id);
+          return { snapshot: null, title };
+        }
+      }));
+      for (const { snapshot, title } of batch) {
+        if (snapshot) collect(snapshot.documentId, snapshot.records);
+        else unreadableSessions.push(title);
+      }
     }
     return {
       records: [...copies.values()].map(({ record }) => record), currentRecords: records,
-      workspace: { ...context, sessions, ...(unreadableSessions.length && { unreadableSessions }) },
+      workspace: { ...context, sessions, ...warnings() },
     };
   }
 
@@ -535,14 +590,70 @@ export class OrdersDocument {
     return this.api.openSession({ documentId });
   }
 
-  async changeInvoiceHistory<T>(change: (records: InvoiceHistoryRecord[]) => {
-    records: InvoiceHistoryRecord[]; result: T;
-  }): Promise<T> {
+  private writeInvoiceLease(
+    previous: Awaited<ReturnType<OrdersDocument['load']>>,
+    transferPosting: RebalanceWorkspace['transferPosting'],
+  ) {
+    const { workspace, value } = previous;
+    if (!workspace || !value) throw new WorkspaceConflictError(staleInvoiceSource);
+    return savePayload(this.api, 'work', previous, {
+      files: value.files, catalog: value.catalog, catalogSource: value.catalogSource,
+      ...storedWorkspace({
+        ...workspace, revision: workspace.revision + 1,
+        data: { ...workspace.data, rebalance: { ...workspace.data.rebalance, transferPosting } },
+      }),
+    }, transferPosting ? this.saves.awaitReceipt : undefined);
+  }
+
+  async changeInvoiceHistory<T>(
+    change: (records: InvoiceHistoryRecord[]) => { records: InvoiceHistoryRecord[]; result: T },
+    expected?: ActiveWorkspace,
+  ): Promise<T> {
     return this.saves.run(async () => {
-      const snapshot = await readPayload<InvoiceHistoryRecord[]>(this.api, 'invoices');
-      const previous = snapshot.value ?? [];
+      const snapshot = await readPayload<unknown>(this.api, 'invoices');
+      assertInvoiceWriteRole(snapshot.document);
+      const previous = invoiceRecords(snapshot.value);
       const { records, result } = change(previous);
-      if (records !== previous) await this.publishPayload('invoices', snapshot, records);
+      if (records === previous) return result;
+
+      const work = await this.load();
+      assertInvoiceWriteRole(work.document);
+      if (expected && (work.workspace?.workspaceId !== expected.workspaceId || work.workspace.revision !== expected.revision))
+        throw new WorkspaceConflictError(staleInvoiceSource);
+      if (work.workspace) assertTransferPostingAvailable(work.workspace.data.rebalance);
+      // Work writes and invoice publication use different AppBox records. Reserve
+      // the work revision until the staged invoice generation is published.
+      const token = work.workspace ? crypto.randomUUID() : null;
+      if (token) {
+        try {
+          await this.writeInvoiceLease(work, { token, kind: 'invoiceHistory', expiresAt: Date.now() + postingTimeoutMs });
+        } catch (error) {
+          if (isWriteConflict(error)) throw new WorkspaceConflictError(staleInvoiceSource);
+          throw error;
+        }
+      }
+
+      try {
+        await savePayload(this.api, 'invoices', snapshot, records, this.saves.awaitReceipt, async () => {
+          if (expected) await this.checkCatalog();
+          const latest = await this.load();
+          assertInvoiceWriteRole(latest.document);
+          if (latest.document.id !== work.document.id || (token
+            ? !latest.workspace || activeTransferPosting(latest.workspace.data.rebalance)?.token !== token
+            : latest.workspace !== null))
+            throw new WorkspaceConflictError(staleInvoiceSource);
+        });
+        this.saves.acknowledge();
+      } finally {
+        if (token) {
+          // A disconnected tab leaves a finite lease. Release only our revision.
+          await (async () => {
+            const latest = await this.load();
+            if (latest.workspace?.data.rebalance.transferPosting?.token === token)
+              await this.writeInvoiceLease(latest, undefined);
+          })().catch(() => undefined);
+        }
+      }
       return result;
     });
   }

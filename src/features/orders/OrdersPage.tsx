@@ -1,5 +1,5 @@
 import {
-  activeTransferPosting, ordersNeedRecalculation, postingMessage, recalculateMessage, unappliedTransferMessage,
+  activeTransferPosting, ordersNeedRecalculation, postingStatusMessage, recalculateMessage, unappliedTransferMessage,
 } from '../../domain/transferPosting';
 import { moneySum } from '../../domain/money';
 import type { OrderLine } from '../../domain/types';
@@ -81,9 +81,10 @@ export function OrdersPage({
   const { state, set, commit, saving, shared } = useStore();
   const staleOrders = ordersNeedRecalculation(state.rebalance);
   const readOnly = shared?.sessionEditable === false || shared?.editable === false;
+  const posting = activeTransferPosting(state.rebalance);
   const quantityRestriction = readOnly ? 'Заказ доступен только для просмотра.'
     : staleOrders ? recalculateMessage
-    : activeTransferPosting(state.rebalance) ? postingMessage
+    : posting ? postingStatusMessage(posting)
     : undefined;
   const orderActionsDisabled = Boolean(saving || quantityRestriction);
   const transferStatus = useRef<HTMLDivElement>(null);
@@ -522,7 +523,9 @@ export function OrdersPage({
             <span>{!postedAt && lastAcceptedAt ? 'Последнее известное принятие' : 'Последнее изменение перемещений'} · {workflowTime(lastAcceptedAt)}</span>
             <span>Последний пересчёт заказов · {workflowTime(ordersApplied?.at)}</span>
           </div>
-          {staleOrders && <small>Показан предыдущий расчёт. Для проверки и выгрузки пересчитайте заказы.</small>}
+          {staleOrders && <small>Показан предыдущий расчёт.{' '}
+            {readOnly ? 'Сотрудник с правом редактирования сможет пересчитать заказы.'
+              : 'Для проверки и выгрузки пересчитайте заказы.'}</small>}
         </div>
         {staleOrders && (
           <OrderRecalculationButton key={state.workspaceId} label="Пересчитать заказы" disabled={Boolean(busy)}

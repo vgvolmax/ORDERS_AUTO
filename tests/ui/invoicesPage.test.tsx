@@ -171,6 +171,8 @@ describe('InvoicesPage', () => {
     let finish!: (buffer: ArrayBuffer) => void;
     selectFile(() => new Promise((resolve) => { finish = resolve; }));
     fireEvent.click(screen.getByRole('button', { name: 'Снять выбор' }));
+    const confirmation = screen.getByRole('dialog', { name: 'Удалить счета из черновика?' });
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Снять выбор' }));
     await act(async () => finish(new ArrayBuffer(0)));
     expect(screen.getByRole('button', { name: 'Сравнить' })).toBeDisabled();
     expect(parseInvoiceWorkbook).not.toHaveBeenCalled();

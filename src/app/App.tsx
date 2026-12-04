@@ -1,4 +1,4 @@
-import { activeTransferPosting, assertTransferPostingAvailable, postingMessage } from '../domain/transferPosting';
+import { activeTransferPosting, assertTransferPostingAvailable, postingStatusMessage } from '../domain/transferPosting';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DemandPage } from '../features/demand/DemandPage';
 import { AppBoxWorkspaceHistoryPage } from '../features/workspaces/AppBoxWorkspaceHistoryPage';
@@ -459,7 +459,7 @@ export function App() {
             status={status}
             statusTone={statusTone}
           />
-          {posting && <div className="alert" role="status">{postingMessage}</div>}
+          {posting && <div className="alert" role="status">{postingStatusMessage(posting)}</div>}
           {shared && checkNeeded && (
             <div className="alert" role="status">
               AppBox не подтвердил сохранение. Проверьте запись.{' '}
