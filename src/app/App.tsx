@@ -5,8 +5,8 @@ import { AppBoxWorkspaceHistoryPage } from '../features/workspaces/AppBoxWorkspa
 import { WorkspaceHistoryPage } from '../features/workspaces/WorkspaceHistoryPage';
 import { RebalancingPage } from '../features/rebalancing/RebalancingPage';
 import { ImportPage } from '../features/import/ImportPage';
-import { InvoicesPage } from '../features/invoices/InvoicesPage';
-import { OrdersPage } from '../features/orders/OrdersPage';
+import { InvoicesPage, type InvoiceDraftSelection } from '../features/invoices/InvoicesPage';
+import { OrdersPage, type OrderExportRecord } from '../features/orders/OrdersPage';
 import { SuppliersPage } from '../features/suppliers/SuppliersPage';
 import { StoreContext, type Store, type AppState, type StatePatch, type WorkspaceRebaseCheck } from './appStore';
 import { createInitialState } from './initialState';
@@ -59,6 +59,11 @@ export function App() {
     run: () => void; replacesSource: boolean;
   } | null>(null);
   const invoiceDirty = useRef(false);
+  const invoiceSelection = useRef<InvoiceDraftSelection | null>(null);
+  const rememberInvoiceSelection = useCallback((selection: InvoiceDraftSelection | null) => {
+    invoiceSelection.current = selection;
+  }, []);
+  const [pendingOrderExports, setPendingOrderExports] = useState(() => new Map<string, OrderExportRecord>());
   const markInvoiceDirty = useCallback((dirty: boolean) => {
     invoiceDirty.current = dirty;
     shared?.saves.setDraft('invoice', dirty ? () => {
@@ -307,8 +312,9 @@ export function App() {
         </button>
       </main>
     );
+  const protectedInvoiceDraft = () => invoiceDirty.current || Boolean(invoiceSelection.current?.hasFiles);
   const leaveInvoice = (navigate: () => void) => {
-    if (state.page === 'invoices' && invoiceDirty.current) {
+    if (state.page === 'invoices' && protectedInvoiceDraft()) {
       setInvoiceExit({ run: navigate, replacesSource: false });
     } else {
       navigate();
@@ -333,18 +339,25 @@ export function App() {
   };
   const activeInvoice = invoiceContext?.workspaceId === state.workspaceId ? invoiceContext : null;
   const openInvoiceSource = (sourceId?: string, orderIds?: string[]) => {
+    const selection = invoiceSelection.current;
+    if (activeInvoice && selection?.comparing && orderIds?.length &&
+        selection.sourceId === (sourceId ?? state.workspaceId) &&
+        selection.orderIds.length === orderIds.length && orderIds.every((id) => selection.orderIds.includes(id))) {
+      set({ page: 'invoices' });
+      return;
+    }
     const open = () => {
       setInvoiceContext((previous) => ({
         workspaceId: state.workspaceId, sourceId, orderIds, sequence: (previous?.sequence ?? 0) + 1,
       }));
       set({ page: 'invoices' });
     };
-    if (invoiceDirty.current) setInvoiceExit({ run: open, replacesSource: true });
+    if (protectedInvoiceDraft()) setInvoiceExit({ run: open, replacesSource: true });
     else open();
   };
   const refreshSession = () => {
     const reload = () => setRetry((n) => n + 1);
-    if (invoiceDirty.current) {
+    if (protectedInvoiceDraft()) {
       setInvoiceExit({ run: reload, replacesSource: true });
     } else reload();
   };
@@ -446,6 +459,27 @@ export function App() {
       : 'Сеанс сохранён на этом компьютере',
   }[statusTone];
 
+  const saveRecovery = shared && checkNeeded ? (
+    <div className="alert" role="status">
+      AppBox не подтвердил сохранение. Проверьте запись.{' '}
+      <button className="link" disabled={checkingSave} onClick={() => {
+        setCheckingSave(true);
+        void shared.saves.check().finally(() => setCheckingSave(false));
+      }}>
+        {checkingSave ? 'Проверяем…' : 'Проверить сохранение'}
+      </button>
+    </div>
+  ) : null;
+  const orderExportKey = JSON.stringify([state.workspaceId, state.snapshotId]);
+  const rememberOrderExport = (record: OrderExportRecord | null) => {
+    setPendingOrderExports((current) => {
+      const next = new Map(current);
+      if (record) next.set(orderExportKey, record);
+      else next.delete(orderExportKey);
+      return next;
+    });
+  };
+
   return (
     <StoreContext.Provider
       value={{ state, set, commit, postTransfers, saving: pending > 0 || Boolean(posting), ...(sharedStore ? { shared: sharedStore } : { restore }) }}
@@ -460,17 +494,7 @@ export function App() {
             statusTone={statusTone}
           />
           {posting && <div className="alert" role="status">{postingStatusMessage(posting)}</div>}
-          {shared && checkNeeded && (
-            <div className="alert" role="status">
-              AppBox не подтвердил сохранение. Проверьте запись.{' '}
-              <button className="link" disabled={checkingSave} onClick={() => {
-                setCheckingSave(true);
-                void shared.saves.check().finally(() => setCheckingSave(false));
-              }}>
-                {checkingSave ? 'Проверяем…' : 'Проверить сохранение'}
-              </button>
-            </div>
-          )}
+          {saveRecovery}
           {sharedStore && (remoteChanged || refreshError || sharedStore.sourceUnavailable) && (
             <div className="alert" role="status">
               {sharedStore.sourceUnavailable ? 'Общий справочник недоступен. Проверьте источник в AppBox.' :
@@ -514,7 +538,11 @@ export function App() {
           ) : state.page === 'suppliers' ? (
             <SuppliersPage />
           ) : state.page === 'invoices' ? null : (
-            <OrdersPage onReconcile={(orderIds) => openInvoiceSource(undefined, orderIds)} />
+            <OrdersPage
+              onReconcile={(orderIds) => openInvoiceSource(undefined, orderIds)}
+              pendingExport={pendingOrderExports.get(orderExportKey) ?? null}
+              onPendingExportChange={rememberOrderExport}
+            />
           )}
           {(activeInvoice || state.page === 'invoices') && (
             <div hidden={state.page !== 'invoices'}>
@@ -523,6 +551,9 @@ export function App() {
                 initialOrderIds={activeInvoice?.orderIds ?? []}
                 initialSourceId={activeInvoice?.sourceId}
                 onDirtyChange={markInvoiceDirty}
+                onDraftSelection={rememberInvoiceSelection}
+                active={state.page === 'invoices'}
+                saveRecovery={saveRecovery}
                 initialHistory={!state.minMax && Boolean(sharedSession?.document.workspace)}
               />
             </div>

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { stockStatusLabels } from '../../components/StatusBadge';
 import { Alert, Button, Input, Select } from '../../components/ui';
@@ -26,7 +26,7 @@ type Ranking = keyof typeof rankings;
 const date = (value: string) => new Date(value).toLocaleDateString('ru-RU');
 
 export function InvoiceHistoryPanel({
-  records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, sessionTitle, onReload, onRefresh, onOpen,
+  records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, saveRecovery, sessionTitle, onReload, onRefresh, onOpen,
 }: {
   records: InvoiceHistoryRecord[];
   backupRecords: InvoiceHistoryRecord[];
@@ -34,6 +34,7 @@ export function InvoiceHistoryPanel({
   loading: boolean;
   readOnly?: boolean;
   writeBlocked?: boolean;
+  saveRecovery?: ReactNode;
   sessionTitle: (record: InvoiceHistoryRecord) => string | undefined;
   onReload: () => void;
   onRefresh: (records: InvoiceHistoryRecord[]) => void;
@@ -45,7 +46,7 @@ export function InvoiceHistoryPanel({
   const [dateTouched, setDateTouched] = useState({ from: false, to: false });
   const [ranking, setRanking] = useState<Ranking>('belowMin');
   const [minimum, setMinimum] = useState('');
-  const [detail, setDetail] = useState<InvoiceHistorySummary | null>(null);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
   const [restore, setRestore] = useState<InvoiceHistoryRecord[] | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -60,6 +61,7 @@ export function InvoiceHistoryPanel({
     .filter((row) => row.orders >= Math.max(0, Number(minimum) || 0))
     .sort((a, b) => b[ranking] - a[ranking] || b.affectedOrders - a.affectedOrders ||
       b.orders - a.orders || a.name.localeCompare(b.name, 'ru', { numeric: true })), [records, view, filters, minimum, ranking]);
+  const detail = summaries.find(({ key }) => key === detailKey);
   const from = parseInvoiceHistoryDate(dateInput.from);
   const to = parseInvoiceHistoryDate(dateInput.to);
   const reversed = Boolean(from && to && from > to);
@@ -71,7 +73,7 @@ export function InvoiceHistoryPanel({
   const preview = restore ? previewInvoiceHistory(backupRecords, restore) : null;
   const unfinished = records.filter((record) => record.revisions.at(-1)?.kind !== 'closed');
   const openBreakdown = (row: InvoiceHistorySummary) => {
-    if (filters.inn && filters.sku) setDetail(row);
+    if (filters.inn && filters.sku) setDetailKey(row.key);
     else if (view === 'supplier') {
       setFilters({ ...filters, inn: row.key });
       setView('sku');
@@ -87,7 +89,7 @@ export function InvoiceHistoryPanel({
         <button className="invoice-history-link" type="button" onClick={() => openBreakdown(row)}>{row.name}</button>
         <small>{view === 'supplier' ? `ИНН ${row.sublabel}` : row.sublabel}</small>
         <button className="invoice-history-link invoice-history-details" type="button"
-          aria-label={`Открыть заказы: ${row.name}`} onClick={() => setDetail(row)}>Открыть</button>
+          aria-label={`Открыть заказы: ${row.name}`} onClick={() => setDetailKey(row.key)}>Открыть</button>
       </div> },
     { key: 'share', header: 'Заказы с отказами', width: 'minmax(102px, .78fr)', className: 'num', render: (row) => <>
       <strong>{(row.share * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%</strong>
@@ -231,11 +233,15 @@ export function InvoiceHistoryPanel({
         </button>
       </li>)}</ul>
     </details>}
-    {detail && <HistoryDetails summary={detail} sessionTitle={sessionTitle} onClose={() => setDetail(null)} onOpen={(record) => {
-      setDetail(null);
+    {detail && <HistoryDetails summary={detail} sessionTitle={sessionTitle} onClose={() => setDetailKey(null)} onOpen={(record) => {
+      setDetailKey(null);
       onOpen(record);
     }} />}
+    {detailKey !== null && !detail && <Dialog title="История сверки обновилась" onClose={() => setDetailKey(null)}>
+      <p>В выбранной группе больше нет завершённых сверок. Актуальные сведения доступны в сводке.</p>
+    </Dialog>}
     {!readOnly && restore && preview && <Dialog title="Восстановление истории" onClose={() => { if (!busy) setRestore(null); }} actions={<>
+      {busy && saveRecovery}
       <Button className="secondary" disabled={busy} onClick={() => setRestore(null)}>Закрыть</Button>
       <Button disabled={busy || writeBlocked || !preview.added.length} onClick={() => void applyBackup()}>Добавить записи</Button>
     </>}>
