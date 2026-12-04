@@ -89,11 +89,15 @@ export function encodeInvoiceHistory(records: readonly InvoiceHistoryRecord[], a
   return JSON.stringify({ format, version: 1, exportedAt: at, records });
 }
 
+export function isInvoiceHistory(value: unknown): value is InvoiceHistoryRecord[] {
+  return Array.isArray(value) && value.every(validRecord)
+    && new Set(value.map(({ id }) => id)).size === value.length;
+}
+
 export function decodeInvoiceHistory(content: string): InvoiceHistoryRecord[] {
   const value: unknown = JSON.parse(content.replace(/^\uFEFF/, ''));
   if (!object(value) || value.format !== format || value.version !== 1
-    || !date(value.exportedAt) || !Array.isArray(value.records) || !value.records.every(validRecord)
-    || new Set(value.records.map(({ id }) => id)).size !== value.records.length) {
+    || !date(value.exportedAt) || !isInvoiceHistory(value.records)) {
     throw new Error('Файл не соответствует формату резервной копии истории счетов.');
   }
   return value.records;

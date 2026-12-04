@@ -65,7 +65,7 @@ async function readInvoiceFile(file: File, id: string, isCurrent: () => boolean)
     return { ...info, status: 'failed', error: failure instanceof Error ? failure.message : 'Не удалось прочитать счёт.' };
   }
 }
-type Confirmation = { message: string; label: string; run: () => void };
+type Confirmation = { message: string; label: string; run: () => void; title?: string };
 
 const noOrders: readonly string[] = [];
 const noHistory: InvoiceHistoryRecord[] = [];
@@ -87,7 +87,8 @@ export function InvoicesPage({
   const [basis, setBasis] = useState<InvoiceOrderBasis>('preferred');
   const {
     sources, sourceId, selectSource, orders, skuCodes, currentDemand = noDemand,
-    loading, error, historyError, historyReadOnly = false, pendingRecalculation, verifySource,
+    loading, error, historyError, historyReadOnly = false, historyWorkspace, historyBlocked,
+    pendingRecalculation, verifySource,
   } = useInvoiceOrders(initialSourceId, basis);
   const currentSource = sourceId === sources[0]?.id;
   const [view, setView] = useState<'compare' | 'history'>(initialHistory ? 'history' : 'compare');
@@ -98,7 +99,8 @@ export function InvoicesPage({
   const [records, setRecords] = useState(noHistory);
   const [recordsError, setRecordsError] = useState('');
   const [closing, setClosing] = useState<{
-    groups: ReturnType<typeof prepareHistoryPositions>;
+    orders: readonly EligibleOrder[];
+    rows: ReturnType<typeof compareInvoice>;
     scope: string;
     fileVersion: string;
     comparison: Comparison | null;
@@ -203,9 +205,12 @@ export function InvoicesPage({
       : null;
   const activeClosing = closing && closing.scope === scope && closing.fileVersion === fileVersion &&
     closing.comparison === visibleComparison &&
-    !closed && !historyReadOnly && !incomplete && !pendingArchivedFiles ? closing : null;
-  const closingError = historyReadOnly ? 'История сверки доступна только для просмотра.'
-    : 'Состав сверки изменился. Закройте окно и повторите сверку.';
+    !closed && !historyReadOnly && !historyBlocked && !incomplete && !pendingArchivedFiles ? closing : null;
+  const closingError = historyBlocked ?? (historyReadOnly ? 'История сверки доступна только для просмотра.'
+    : 'Состав сверки изменился. Закройте окно и повторите сверку.');
+  const closingGroups = useMemo(() => closing && prepareHistoryPositions(
+    closing.orders, closing.rows, (branch, skuCode) => stockStatus.get(stockKey(branch, skuCode)) ?? 'unknown',
+  ), [closing, stockStatus]);
   useEffect(() => {
     let alive = true;
     void loadInvoiceHistory().then((history) => { if (alive) setRecords(history); })
@@ -226,7 +231,7 @@ export function InvoicesPage({
         setRecordsError('');
       }
       try {
-        const result = await loadInvoiceHistoryOverview(load.signal);
+        const result = await loadInvoiceHistoryOverview(load.signal, initial);
         if (load.signal.aborted) return;
         team = Boolean(result.workspace?.sessions);
         setOverview(result);
@@ -343,9 +348,14 @@ export function InvoicesPage({
     else run();
   }
 
+  function discardInvoiceDraft(message: string, label: string, run: () => void) {
+    if (reading || files.length) setConfirmation({ message, label, run, title: 'Удалить счета из черновика?' });
+    else withConfirmation(message, label, run);
+  }
+
   function changeSource(nextSourceId: string) {
     if (nextSourceId === sourceId) return;
-    withConfirmation(
+    discardInvoiceDraft(
       'При смене сеанса выбранные заказы, счёт и ручные правки корректировки будут сброшены.',
       'Сменить сеанс',
       () => {
@@ -360,10 +370,11 @@ export function InvoicesPage({
   }
 
   function changeSelection(ids: string[], clear = false) {
-    withConfirmation(
-      clear ? 'Выбранные заказы, счета и ручные правки будут удалены из черновика.'
+    const removesOrders = ids.length === 0;
+    (removesOrders ? discardInvoiceDraft : withConfirmation)(
+      removesOrders ? 'Выбранные заказы, счета и ручные правки будут удалены из черновика.'
         : 'Изменение состава заказов сбросит результат сверки и ручные правки корректировки.',
-      clear ? 'Очистить сверку' : 'Изменить выбор',
+      clear ? 'Очистить сверку' : removesOrders ? 'Снять выбор' : 'Изменить выбор',
       () => {
         resetComparison();
         if (ids.length === 0) discardFile();
@@ -517,7 +528,7 @@ export function InvoicesPage({
       setRecordsError('Исходный сеанс недоступен. Счета и итоги входят в JSON-копию истории.');
       return;
     }
-    withConfirmation('Открытие сохранённой сверки сбросит текущий черновик.', 'Открыть сохранённую сверку', () => {
+    discardInvoiceDraft('Открытие сохранённой сверки сбросит текущий черновик.', 'Открыть сохранённую сверку', () => {
       resetComparison();
       discardFile();
       setView('compare');
@@ -529,7 +540,7 @@ export function InvoicesPage({
   }
 
   function openCloseHistory(rows: ReturnType<typeof compareInvoice>) {
-    if (!scope || closed || historyReadOnly || incomplete || pendingArchivedFiles) return;
+    if (!scope || closed || historyReadOnly || historyBlocked || incomplete || pendingArchivedFiles) return;
     const overlap = records.some((record) => record.id !== historyId && record.sourceId === sourceId
       && record.orderIds.some((id) => selectedSet.has(id)));
     if (overlap) {
@@ -541,8 +552,8 @@ export function InvoicesPage({
       scope,
       fileVersion,
       comparison: visibleComparison,
-      groups: prepareHistoryPositions(selectedOrders, rows, (branch, skuCode) =>
-        stockStatus.get(stockKey(branch, skuCode)) ?? 'unknown'),
+      orders: selectedOrders,
+      rows,
     });
   }
 
@@ -553,7 +564,7 @@ export function InvoicesPage({
   }
 
   async function saveConfirmations(party: ClosedInvoiceHistory['supplier'], keys: string[]) {
-    if (!closing || closed || historyBusy || !keys.length) return;
+    if (!closing || !closingGroups || closed || historyBusy || !keys.length) return;
     checkHistoryIssuer(party);
     setHistoryBusy(true);
     try {
@@ -562,10 +573,10 @@ export function InvoicesPage({
       const event: ConfirmedInvoiceHistory = {
         kind: 'confirmed', at: new Date().toISOString(), supplier: party,
         documents: readyFiles.map(archiveInvoiceFile),
-        positions: closing.groups.flatMap(({ lines }) => lines.filter(({ key }) => selected.has(key))
+        positions: closingGroups.flatMap(({ lines }) => lines.filter(({ key }) => selected.has(key))
           .map(({ key, stockStatus }) => ({ key, stockStatus }))),
       };
-      setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0));
+      setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0, historyWorkspace));
       setLoadedHistoryId(historyId);
       setClosing(null);
       setHistoryNotice('Подтверждённые отказы сохранены. Завершите сверку после получения всех счетов.');
@@ -591,7 +602,7 @@ export function InvoicesPage({
   }
 
   async function saveHistory(party: ClosedInvoiceHistory['supplier'], decisions: ReadonlyMap<string, HistoryDecision>) {
-    if (!closing || closed || historyBusy) return;
+    if (!closing || !closingGroups || closed || historyBusy) return;
     checkHistoryIssuer(party);
     setHistoryBusy(true);
     try {
@@ -600,9 +611,9 @@ export function InvoicesPage({
       const event: ClosedInvoiceHistory = {
         kind: 'closed', at, supplier: party,
         documents: readyFiles.map(archiveInvoiceFile),
-        orders: buildHistoryOrders(selectedOrders, closing.groups, decisions, at, saved?.orders, confirmations),
+        orders: buildHistoryOrders(closing.orders, closingGroups, decisions, at, saved?.orders, confirmations),
       };
-      setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0));
+      setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0, historyWorkspace));
       setLoadedHistoryId(historyId);
       setClosing(null);
       setHistoryNotice('Итог сверки сохранён в истории.');
@@ -615,7 +626,7 @@ export function InvoicesPage({
   }
 
   async function reopenHistory() {
-    if (!activeRecord || !closed || historyBusy || historyReadOnly) return;
+    if (!activeRecord || !closed || historyBusy || historyReadOnly || historyBlocked) return;
     setHistoryBusy(true);
     setActionError('');
     try {
@@ -707,6 +718,7 @@ export function InvoicesPage({
           workspaceName={overview?.workspace?.sessions ? overview.workspace.name : undefined}
           loading={overviewLoading}
           readOnly={historyReadOnly}
+          writeBlocked={Boolean(historyBlocked)}
           onReload={() => setOverviewReload((value) => value + 1)}
           onRefresh={(next) => { setRecords(next); setOverviewReload((value) => value + 1); }}
           sessionTitle={historySessionTitle}
@@ -798,7 +810,8 @@ export function InvoicesPage({
           {pendingRecalculation && (
             <Alert tone="warning">
               Изменения перемещений ещё не учтены в заказах.{' '}
-              {currentSource ? 'Для сверки текущих заказов пересчитайте их в разделе «Заказы».'
+              {historyReadOnly ? 'Сотрудник с правом редактирования сможет пересчитать текущие заказы.'
+                : currentSource ? 'Для сверки текущих заказов пересчитайте их в разделе «Заказы».'
                 : 'Для сверки текущих заказов откройте этот сеанс и пересчитайте заказы.'}{' '}
               Выгруженные версии доступны для сверки.
               {comparison && waitingForComparisonOrders && ' Черновик сохранён в этом окне.'}
@@ -853,7 +866,7 @@ export function InvoicesPage({
             </Button>
           </div>
           {!historyReadOnly && completeSelection && !files.length && !reading && !closed && !hasArchivedFiles && <Button className="secondary"
-            disabled={Boolean(action) || historyBusy}
+            disabled={Boolean(action) || historyBusy || Boolean(historyBlocked)}
             onClick={() => openCloseHistory(compareInvoice(selectedOrders, [], skuCodes))}>Зафиксировать отказ без счёта</Button>}
           {reading && <Alert>Читаем счета…</Alert>}
           {issuerError && <Alert tone="danger">{issuerError}</Alert>}
@@ -916,7 +929,7 @@ export function InvoicesPage({
       )}
       {closed && <Alert>
         Итог выбранных заказов уже в истории.{' '}
-        {!historyReadOnly && <Button className="secondary" disabled={historyBusy || Boolean(action)}
+        {!historyReadOnly && <Button className="secondary" disabled={historyBusy || Boolean(action) || Boolean(historyBlocked)}
           onClick={() => void reopenHistory()}>Переоткрыть сверку</Button>}
       </Alert>}
       {!closed && pendingArchivedFiles && activeRecord && <Alert>
@@ -946,12 +959,12 @@ export function InvoicesPage({
           onExported={() => setExportedDraft(visibleComparison)}
           confirmReplace={withConfirmation}
           currentDeficits={currentDeficits}
-          historyAction={!closed && !historyReadOnly && <Button disabled={incomplete || pendingArchivedFiles || historyBusy || Boolean(action)}
+          historyAction={!closed && !historyReadOnly && <Button disabled={incomplete || pendingArchivedFiles || historyBusy || Boolean(action || historyBlocked)}
             onClick={() => openCloseHistory(visibleComparison.rows)}>Завершить сверку</Button>}
         />
       )}
       </div>
-      {closing && <CloseInvoiceHistoryDialog groups={closing.groups} previous={saved?.orders ?? []}
+      {closing && closingGroups && <CloseInvoiceHistoryDialog groups={closingGroups} previous={saved?.orders ?? []}
         initialName={(!detectedInn || detectedInn === initialParty?.inn ? initialParty?.name : undefined)
           ?? supplier ?? ''}
         initialInn={savedParty?.inn ?? detectedInn ?? initialParty?.inn ?? ''}
@@ -962,7 +975,7 @@ export function InvoicesPage({
         onClose={() => setClosing(null)} onSave={saveHistory} onConfirm={saveConfirmations} />}
       {confirmation && (
         <Dialog
-          title="Сбросить ручные правки?"
+          title={confirmation.title ?? 'Сбросить ручные правки?'}
           onClose={() => setConfirmation(null)}
           actions={
             <>

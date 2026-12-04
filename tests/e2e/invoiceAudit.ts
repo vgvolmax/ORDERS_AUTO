@@ -52,14 +52,27 @@ type Query = Parameters<WorkingDocumentBridge['read']>[0];
 type Command = Parameters<WorkingDocumentBridge['command']>[0];
 type Row = Awaited<ReturnType<WorkingDocumentBridge['read']>>['records'][number];
 
-async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: { view?: boolean; corruptArchive?: boolean } = {}) {
+async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: { view?: boolean; corruptArchive?: boolean; shapeError?: boolean; archives?: number } = {}) {
   const entries = new Map<string, Row>();
   let revision = 0;
   let opens = 0;
   const commandLog: Command[] = [];
+  let beforeInvoiceCommand: (() => Promise<void>) | undefined;
   const archiveReads: Query['collection'][] = [];
   const healthyHistory = await seedPayload('invoices', [backupRecord(goodId)]);
   let healthyReads = 0;
+  let coldReads = 0;
+  let listReads = 0;
+
+  let activeReads = 0;
+  let peakReads = 0;
+  const damagedHistory = await seedPayload('invoices', [{
+    ...backupRecord('c65e2062-e435-499a-b672-699927ee4e04'),
+    revisions: [{kind:'closed', at:checkedAt, supplier:{name:'Повреждённый архив',inn:'123456789012'}, documents:[], orders:null}],
+  }]);
+  const archiveList = Array.from({length: mode.archives ?? 0}, (_, i) => ({
+    id: 'bulk-' + i, title: 'Отчёт ' + i, updatedAt: i,
+  }));
   const catalog = createSupplierCatalog(initialState);
   if (!catalog) throw new Error('В тестовом сеансе отсутствует справочник.');
   const baseRows = await seedPayload('catalog', sharedCatalogFromLocal(catalog));
@@ -89,7 +102,12 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   const read = async (q: Query) => ({ document: doc(), ...pageRows(q, [...entries].filter(([key]) => key.startsWith(q.collection)).map(([,row]) => row)) });
   await publish(initialState);
   await page.exposeFunction('audit88read', read);
-  await page.exposeFunction('audit88command', (command: Command) => {
+  await page.exposeFunction('audit88command', async (command: Command) => {
+    const before = beforeInvoiceCommand;
+    if (command.collection === 'invoices' && before) {
+      beforeInvoiceCommand = undefined;
+      await before();
+    }
     commandLog.push(command);
     if (mode.view) throw Error('Read-only test document');
     const key = command.collection + command.recordId;
@@ -116,9 +134,18 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     return { document: {...doc(workspace.id), revision:1, workspaceBase:'root'}, ...pageRows(q, rows) };
   });
   const badId = 'c65e2062-e435-499a-b672-699927ee4e04';
-  await page.exposeFunction('audit88list', () => ({
-    items: [{ id: initialState.workspaceId, title:'Текущая неделя', updatedAt:Date.now() }, { id:goodId, title:'Исправный архив', updatedAt:25 }, { id:badId, title:'Старый сеанс', updatedAt:15 }], next:null,
-  }));
+  await page.exposeFunction('audit88list', () => {
+    listReads++;
+    return {
+      items: [
+        { id: initialState.workspaceId, title: 'Текущая неделя', updatedAt: Date.now() },
+        { id: goodId, title: 'Исправный архив', updatedAt: 25 },
+        { id: badId, title: 'Старый сеанс', updatedAt: 15 },
+        ...archiveList,
+      ],
+      next: null,
+    };
+  });
   await page.exposeFunction('audit88archived', async (q: Query & {documentId: string}) => {
     if (q.documentId === goodId) {
       if (q.collection === 'invoices') healthyReads++;
@@ -127,8 +154,18 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
       }));
       return {document:{...doc(goodId),revision:1},...pageRows(q,rows)};
     }
+    if (q.documentId.startsWith('bulk-')) {
+      coldReads++;
+      peakReads = Math.max(peakReads, ++activeReads);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      activeReads--;
+      return {document:doc(q.documentId),records:[],next:null};
+    }
     if (q.documentId !== badId) return read(q);
     archiveReads.push(q.collection);
+    if (mode.shapeError && q.collection === 'invoices') return {document:doc(badId), ...pageRows(q, damagedHistory.map(row => ({
+      id:row.recordId, generation:row.recordId, values:row.values, revision:1, fieldRevisions:{payload:1},
+    })))};
     return { document:doc(badId), next:null, records:[{
       id:payloadHeaderId, generation:payloadHeaderId, revision, values:{payload:'архив повреждён'}, fieldRevisions:{payload:revision},
     }] };
@@ -149,7 +186,16 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   await page.setViewportSize({width:1280,height:720});
   await page.goto(entry);
   await expect(nav(page).getByRole('button', {name:'Заказы', exact:true})).toBeVisible();
-  return { publish, read, commandLog, archiveReads, opens:() => opens, healthyReads:()=>healthyReads };
+  return {
+    updateArchive: () => { archiveList[0]!.updatedAt++; },
+    publish, read, commandLog, archiveReads,
+    beforeInvoice: (before: () => Promise<void>) => { beforeInvoiceCommand = before; },
+    opens: () => opens,
+    healthyReads: () => healthyReads,
+    coldReads: () => coldReads,
+    listReads: () => listReads,
+    peakReads: () => peakReads,
+  };
 }
 
 async function beginInvoice(page: Page, qty = 50) {
@@ -250,4 +296,132 @@ test('the invoice overview and fresh MIN MAX import skip a damaged archive', asy
   await expect.poll(control.opens).toBe(1);
   expect(control.archiveReads).toContain('work');
   await expect(page.getByText(/MIN\/MAX: Данные рабочего документа AppBox повреждены/)).toHaveCount(0);
+});
+
+function recordExport(state: ReturnType<typeof initial>) {
+  const exported = derive(state).projection.orders[0]!;
+  state.exportedOrders = [{...exported, exportedAt:checkedAt}];
+  state.exportedOrderIds = [exported.id];
+  return state;
+}
+async function goHistory(page: Page) {
+  await nav(page).getByRole('button', {name:'Счета',exact:true}).click();
+  await page.getByRole('button', {name:'История отказов',exact:true}).click();
+}
+test('stock status refreshed in the open closing dialog is saved for a frozen order', async ({page}) => {
+  const state = recordExport(initial());
+  const bridge = await boot(page,state);
+  await beginInvoice(page,40);
+  const dialog = await finishInvoice(page);
+  await expect(dialog.getByText('Ниже MIN',{exact:true})).toBeVisible();
+  const posted = post(state);
+  const newer = {...posted,...prepareOrderRecalculation(posted).patch,workspaceRevision:3};
+  expect(derive(newer).purchaseDemand.find(row=>row.branch==='Получатель')!.purchaseStatus).toBe('ORANGE');
+  await bridge.publish(newer);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByRole('region',{name:'Результат сверки'}).getByText('Дефицит 25–75%', {exact:true})).toBeVisible();
+  await expect(dialog.getByText('Дефицит 25–75%',{exact:true})).toBeVisible({timeout:1800});
+  await dialog.getByRole('button',{name:'Сохранить итог'}).click();
+  await expect(page.getByText('Итог сверки сохранён в истории.',{exact:true})).toBeVisible();
+  const history = (await readPayload<InvoiceHistoryRecord[]>({read:bridge.read},'invoices')).value;
+  const event = history?.[0]?.revisions[0];
+  expect(event?.kind).toBe('closed');
+  if (event?.kind !== 'closed') throw Error('Нет сохранённого итога');
+  expect(event.orders[0]?.positions[0]).toMatchObject({requested:50,invoiced:40,stockStatus:'ORANGE'});
+});
+test('removing the last selected order protects the uploaded invoice', async ({page}) => {
+  await boot(page,initial());
+  await nav(page).getByRole('button', {name:'Счета',exact:true}).click();
+  const order = page.getByRole('checkbox', {name:/Выбрать заказ/});
+  await order.check();
+  await page.getByLabel('Файл счёта поставщика').setInputFiles(book('draft-source.xlsx', [
+    ['Код 1С', 'Артикул', 'Наименование', 'Кол-во', 'Ед.', 'Цена', 'Сумма'],
+    ['SKU1', 'A1', 'Товар для перемещения', 40, 'шт', 100,4000],
+  ]));
+  await expect(page.getByText('draft-source.xlsx',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Снять выбор',exact:true}).click();
+  const dialog = page.getByRole('dialog', {name:'Удалить счета из черновика?'});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+  await expect(order).toBeChecked();
+  await expect(page.getByText('draft-source.xlsx',{exact:true})).toBeVisible();
+  await page.getByRole('button', { name: 'Снять выбор', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Снять выбор', exact: true }).click();
+  await expect(order).not.toBeChecked();
+  await expect(page.getByText('draft-source.xlsx', { exact: true })).toHaveCount(0);
+});
+test('a parseable malformed archive preserves the healthy history and navigation', async ({page}) => {
+  const errors: string[] = [];
+  page.on('console', message => { if (message.text().includes('ORDERS_AUTO render failure')) errors.push(message.text()); });
+  const bridge = await boot(page,initial(),{corruptArchive:true,shapeError:true});
+  await goHistory(page);
+  await expect(page.getByText('Архивный поставщик',{exact:true})).toBeVisible({timeout:2000});
+  await expect(page.getByText(/История недоступна для сеансов/)).toContainText('Старый сеанс');
+  await expect(nav(page)).toBeVisible();
+  expect(bridge.healthyReads()).toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});
+test('viewers see who can recalculate the orders', async ({page}) => {
+  await boot(page,post(recordExport(initial())),{view:true});
+  await expect(status(page)).toContainText('Сотрудник с правом редактирования',{timeout:1500});
+  await expect(page.getByRole('button',{name:'Пересчитать заказы',exact:true})).toHaveCount(0);
+  await nav(page).getByRole('button', {name:'Счета',exact:true}).click();
+  await expect(page.getByText(/Сотрудник с правом редактирования/)).toBeVisible({timeout:1500});
+  await expect(page.getByRole('checkbox', {name:/Выбрать заказ/})).toBeVisible();
+});
+test('empty archives are read in parallel and stable sessions reuse the results', async ({page}) => {
+  const count = 47;
+  const control = await boot(page,initial(),{corruptArchive:true,archives:count});
+  await goHistory(page);
+  await expect(page.getByText('Загружаем историю отказов…',{exact:true})).toBeVisible();
+  await expect(page.getByText('Архивный поставщик',{exact:true})).toBeVisible({timeout:10000});
+  expect(control.coldReads()).toBe(count);
+  expect(control.peakReads()).toBeGreaterThan(1);
+  expect(control.peakReads()).toBeLessThanOrEqual(8);
+  const loadedArchives = control.coldReads();
+  await expect.poll(control.listReads,{timeout:8500}).toBeGreaterThanOrEqual(2);
+  expect(control.coldReads()).toBe(loadedArchives);
+  control.updateArchive();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(control.coldReads, { timeout: 8500 }).toBe(loadedArchives + 1);
+});
+test('a live update between invoice staging and publication prevents saving stale quantities', async ({page}) => {
+  const state = initial();
+  const control = await boot(page,state);
+  await beginInvoice(page,40);
+  const dialog = await finishInvoice(page);
+  const posted = post(state);
+  const changed = {...posted,...prepareOrderRecalculation(posted).patch,workspaceRevision:3};
+  changed.reviewedOrderIds = derive(changed).projection.orders.map(order=>order.id);
+  const liveQty = derive(changed).projection.orders[0]?.lines[0]?.orderQty;
+  expect(liveQty).toBe(35);
+  control.beforeInvoice(() => control.publish(changed));
+  await dialog.getByRole('button',{name:'Сохранить итог'}).click();
+  await expect(dialog.getByRole('alert')).toContainText(/изменил/i,{timeout:2500});
+  const history = (await readPayload<InvoiceHistoryRecord[]>({read:control.read},'invoices')).value;
+  expect(history).toBeNull();
+});
+test('units occupy a single line at both desktop widths', async ({page}) => {
+  await boot(page,initial());
+  await beginInvoice(page,40);
+  const cell = page.getByRole('region',{name:'Результат сверки'}).getByRole('cell',{name:'шт',exact:true});
+  for (const width of [1280,1440]) {
+    await page.setViewportSize({width,height:720});
+    const lines = await cell.evaluate(node => {
+      const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode()!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+    });
+    expect(lines).toBe(1);
+  }
+});
+test('invoice history is view-only while transfers are being saved', async ({page}) => {
+  const state = initial();
+  state.rebalance.transferPosting = {token:'peer-publishing',expiresAt:Date.now()+60_000};
+  const control = await boot(page,state);
+  await expect(page.getByText(/Сохраняются перемещения. Просмотр доступен/)).toBeVisible();
+  await beginInvoice(page,40);
+  await expect(page.getByRole('button',{name:'Завершить сверку',exact:true})).toBeDisabled();
+  expect(control.commandLog).toHaveLength(0);
 });

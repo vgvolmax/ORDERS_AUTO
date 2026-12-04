@@ -37,7 +37,7 @@ export interface RebalanceWorkspace {
     at?: string;
     transfers?: AcceptedTransfer[];
   } | undefined;
-  transferPosting?: { token: string; expiresAt: number } | undefined;
+  transferPosting?: { token: string; expiresAt: number; kind?: 'invoiceHistory' } | undefined;
   selectedLineIds: string[];
   rejectedLineIds: string[];
   tab: 'routes' | 'conditions' | 'results' | 'accepted' | 'priorities';

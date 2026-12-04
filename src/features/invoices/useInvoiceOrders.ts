@@ -4,7 +4,7 @@ import { useStore } from '../../app/appStore';
 import { selectArchivedInvoiceOrders, selectInvoiceOrders, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
 import { stateFromWorkspace } from '../../app/workspaceSession';
 import { loadSupplierCatalog } from '../../persistence/supplierCatalog';
-import { ordersNeedRecalculation } from '../../domain/transferPosting';
+import { activeTransferPosting, ordersNeedRecalculation, postingStatusMessage } from '../../domain/transferPosting';
 import type { WorkspaceMetadata } from '../../domain/workspace';
 import { listWorkspaces, loadWorkspace, readActiveWorkspaceRevision } from '../../persistence/workspaces';
 
@@ -25,6 +25,7 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
   const [archive, setArchive] = useState<ArchiveOrders | null>(null);
   const currentId = state.workspaceId;
   const currentRevision = state.workspaceRevision;
+  const posting = activeTransferPosting(state.rebalance);
   const sourceId = archiveId ?? currentId;
 
   useEffect(() => {
@@ -80,6 +81,8 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     sourceId,
     selectSource: (id: string) => setArchiveId(id === currentId ? null : id),
     orders: archiveId ? selectedArchive?.orders ?? noOrders : currentOrders,
+    historyWorkspace: { workspaceId: currentId, revision: currentRevision },
+    historyBlocked: posting ? postingStatusMessage(posting) : undefined,
     historyReadOnly: shared?.editable === false || shared?.sessionEditable === false,
     pendingRecalculation: archiveId
       ? selectedArchive?.pendingRecalculation ?? false

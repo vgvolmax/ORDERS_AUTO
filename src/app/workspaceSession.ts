@@ -22,9 +22,8 @@ import { attachSupplierCatalog, prepareCatalogState } from './catalogSession';
 import { createSupplierCatalog, type SupplierCatalog } from '../domain/supplierCatalog';
 import { snapshotSupplierContext } from '../domain/supplierContext';
 import { freezeAcceptedDocuments } from './acceptedDocumentContext';
-import { activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation } from '../domain/transferPosting';
+import { activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation, postingTimeoutMs } from '../domain/transferPosting';
 
-const POSTING_TIMEOUT_MS = 120_000;
 export function workspaceFromState(state: AppState): StoredWorkspace {
   const {
     minMax,
@@ -313,7 +312,7 @@ export function createWorkspaceSession({
         await persist({
           rebalance: {
             ...state.rebalance,
-            transferPosting: { token, expiresAt: Date.now() + POSTING_TIMEOUT_MS },
+            transferPosting: { token, expiresAt: Date.now() + postingTimeoutMs },
           },
         }, state);
         try {
@@ -321,7 +320,7 @@ export function createWorkspaceSession({
           // has elapsed. Renew against that exact revision before applying the batch.
           if (!activeTransferPosting(state.rebalance)) {
             await persist({ rebalance: { ...state.rebalance,
-              transferPosting: { token, expiresAt: Date.now() + POSTING_TIMEOUT_MS },
+              transferPosting: { token, expiresAt: Date.now() + postingTimeoutMs },
             } }, state);
           }
           const update = patch(state);

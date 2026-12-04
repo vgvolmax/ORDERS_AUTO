@@ -300,6 +300,17 @@
   cursor: pointer;
 }
 .invoice-history-link:hover { text-decoration: underline; }
+.invoices-page .virtual-row > .invoice-unit {
+  padding-inline: 5px;
+}
+
+.invoice-unit > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .invoice-history-deficit .badge { white-space: normal; }
 
 .invoice-history .invoice-history-date {
