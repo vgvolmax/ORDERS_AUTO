@@ -1466,6 +1466,7 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
   await expect(page.getByRole('button', { name: /ZIP по всей сети/ })).toBeDisabled();
   await page.getByRole('button', { name: 'Перемещения', exact: true }).click();
   await expect(workflow).toContainText('Изменения перемещений ещё не учтены в заказах');
+  await expect(page.getByText(/Принято строк по фильтрам: 1/)).toBeVisible();
   await workflow.getByRole('button', { name: 'Учесть принятые в заказах', exact: true }).click();
   await expect(workflow).toContainText('Все изменения перемещений учтены');
   await expect(workflow.getByRole('button', { name: 'Учесть принятые в заказах' })).toHaveCount(0);
@@ -1495,7 +1496,7 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
   await expect(
     page.getByText('Подразделение: Получатель', { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(/Учтено строк по фильтрам: 1/)).toBeVisible();
+  await expect(page.getByText(/Принято строк по фильтрам: 1/)).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath('06-scoped-results-1280.png'),
     fullPage: true,
@@ -1616,7 +1617,7 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
     .getByRole('button', { name: 'Восстановить', exact: true })
     .click();
   await page.getByRole('button', { name: 'Восстановить копию' }).click();
-  await expect(page.getByText(/Учтено строк по фильтрам: 1/)).toBeVisible();
+  await expect(page.getByText(/Принято строк по фильтрам: 1/)).toBeVisible();
   await page.getByRole('button', { name: 'Рассчитать перемещения' }).click();
   await expect(
     page.getByRole('button', { name: 'Рассчитать перемещения' }),

@@ -232,9 +232,8 @@ export function ResultsTable({
           </label>
         </div>
         <p className="result-counts">
-          Предложено строк по фильтрам: {eligible.length}. Учтено строк по
-          фильтрам:{' '}
-          {visibleLines.filter((l) => l.decision === 'ACCEPTED').length}.
+          Предложено строк по фильтрам: {eligible.length}. Принято строк по
+          фильтрам: {visibleLines.filter((l) => l.decision === 'ACCEPTED').length}.{' '}
           <span className={rejectedCount > 0 ? 'danger-text' : undefined}>
             Отклонено: {rejectedCount}
           </span>

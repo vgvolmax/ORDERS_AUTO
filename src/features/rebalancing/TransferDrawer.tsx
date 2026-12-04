@@ -198,7 +198,7 @@ export function TransferDrawer({
         {stale && (
           <Alert tone="warning">
             Предложения устарели. Закройте карточку и рассчитайте перемещения
-            заново. Принятые строки продолжают учитываться.
+            заново. Принятые строки сохраняются.
           </Alert>
         )}
         {error && <Alert tone="danger">{error}</Alert>}
