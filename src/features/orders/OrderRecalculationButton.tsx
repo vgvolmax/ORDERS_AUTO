@@ -8,9 +8,11 @@ import { WorkspaceConflictError } from '../../domain/workspace';
 export function OrderRecalculationButton({
   label,
   disabled = false,
+  onApplied,
 }: {
   label: string;
   disabled?: boolean;
+  onApplied: () => void;
 }) {
   const { state, set, commit, saving, shared } = useStore();
   const [recalculating, setRecalculating] = useState(false);
@@ -19,8 +21,9 @@ export function OrderRecalculationButton({
   if (readOnly || !ordersNeedRecalculation(state.rebalance)) return null;
 
   const blocked = disabled || saving || recalculating || Boolean(activeTransferPosting(state.rebalance));
-  async function recalculate() {
+  async function recalculate(trigger: HTMLButtonElement) {
     if (blocked) return;
+    const hadFocus = document.activeElement === trigger;
     setRecalculating(true);
     setError('');
     try {
@@ -44,6 +47,8 @@ export function OrderRecalculationButton({
       };
       if (commit) await commit(patch);
       else set(patch);
+      if (hadFocus && (document.activeElement === trigger || document.activeElement === document.body))
+        onApplied();
     } catch (reason) {
       setError(reason instanceof WorkspaceConflictError ? reason.message
         : 'Не удалось пересчитать заказы. Сохранён предыдущий расчёт.');
@@ -54,7 +59,7 @@ export function OrderRecalculationButton({
 
   return (
     <div>
-      <Button disabled={blocked} aria-busy={recalculating} onClick={() => void recalculate()}>
+      <Button disabled={blocked} aria-busy={recalculating} onClick={(event) => void recalculate(event.currentTarget)}>
         {recalculating ? 'Пересчитываем заказы…' : label}
       </Button>
       {error && <Alert tone="danger">{error}</Alert>}

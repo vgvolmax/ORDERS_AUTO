@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
+import { createProposal, prepareAcceptedChange, prepareOrderRecalculation } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
 import { workspaceFromState } from '../../src/app/workspaceSession';
 import { seedPayload, type WorkingDocumentBridge } from '../../src/appbox/documentValue';
@@ -9,7 +9,7 @@ import { createSupplierCatalog } from '../../src/domain/supplierCatalog';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 import { buildWorkbook } from '../fixtures/workbookBuilders';
 
-test('a remote posting updates orders without discarding the local invoice draft', async ({ page }) => {
+test('a remote posting pauses live invoice export and keeps the draft when the order basis does not change', async ({ page }) => {
   const state = rebalanceAppState();
   state.workspaceRevision = 1;
   state.page = 'orders';
@@ -59,10 +59,24 @@ test('a remote posting updates orders without discarding the local invoice draft
 
   const { patch } = prepareAcceptedChange(state, { kind: 'accept', expectedRevision: 0,
     ids: [state.rebalance.proposal.transfers[0]!.sourceLineId] });
-  records = await publish({ ...state, ...patch, workspaceRevision: 2 });
+  const posted = { ...state, ...patch, workspaceRevision: 2 };
+  records = await publish(posted);
   revision = 2;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByRole('button', { name: 'Пересчитать заказы' })).toBeEnabled();
   await nav.getByRole('button', { name: 'Счета', exact: true }).click();
+  await expect(page.getByText(/Черновик сохранён в этом окне/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Excel для 1С', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Сравнить', exact: true })).toBeDisabled();
+
+  const canceled = { ...posted, ...prepareAcceptedChange(posted, {
+    kind: 'revoke', expectedRevision: 1, ids: [posted.rebalance.accepted[0]!.transferId],
+  }).patch };
+  records = await publish({
+    ...canceled, ...prepareOrderRecalculation(canceled).patch, workspaceRevision: 4,
+  });
+  revision = 4;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(quantity).toHaveValue('31');
+  await expect(page.getByRole('button', { name: 'Excel для 1С', exact: true })).toBeEnabled();
 });

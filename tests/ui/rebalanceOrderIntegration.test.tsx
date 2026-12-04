@@ -131,10 +131,11 @@ it('shows posted time and gates review and export until one explicit recalculati
   render(<Harness />);
   const status = screen.getByRole('region', { name: 'Перемещения в заказах' });
   expect(status.querySelector('time')).toHaveAttribute('datetime', at);
-  expect(status).toHaveTextContent('Есть новые перемещения');
+  expect(status).toHaveTextContent('Изменения перемещений ещё не учтены в заказах');
   expect(screen.getByRole('button', { name: /ZIP по всей сети/ })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: /SKU · Готов/ }));
   expect(screen.getByRole('switch', { name: 'Заказ проверен' })).toBeDisabled();
+  expect(screen.getByRole('spinbutton', { name: 'Количество SKU1' })).toBeDisabled();
   fireEvent.keyDown(document, { key: 'Escape' });
   fireEvent.click(within(status).getByRole('button', { name: 'Пересчитать заказы' }));
   expect(status).toHaveTextContent('Все изменения перемещений учтены');
@@ -228,4 +229,14 @@ it('shows the pending status to viewers and disables recalculation during a post
     shared: { ...shared, sessionEditable: true },
   }));
   expect(within(status).getByRole('button', { name })).toBeDisabled();
+
+  rerender(<StoreContext.Provider value={{ ...store, state: accepted(), shared }}>
+    <OrdersPage />
+  </StoreContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: /SKU · Готов/ }));
+  expect(screen.getByText('Заказ доступен только для просмотра.')).toBeVisible();
+  expect(screen.getByRole('spinbutton', { name: 'Количество SKU1' })).toBeDisabled();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: /Все заказы ИП Баранов/ }));
+  expect(screen.getByRole('spinbutton', { name: 'Количество SKU1 Получатель' })).toBeDisabled();
 });

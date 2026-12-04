@@ -1427,7 +1427,7 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
     .click();
   await expect(
     page.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
-  ).toContainText('Учесть принятые в заказах');
+  ).toContainText('кнопку учёта перемещений на этом экране');
   await page.screenshot({
     path: testInfo.outputPath('05-acceptance-1280.png'),
     fullPage: true,
@@ -1461,14 +1461,19 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Заказы', exact: true }).click();
   const workflow = page.getByRole('region', { name: 'Перемещения в заказах' });
-  await expect(workflow).toContainText('Есть новые перемещения');
+  await expect(workflow).toContainText('Изменения перемещений ещё не учтены в заказах');
   await expect(workflow.locator('time')).toHaveCount(1);
   await expect(page.getByRole('button', { name: /ZIP по всей сети/ })).toBeDisabled();
   await page.getByRole('button', { name: 'Перемещения', exact: true }).click();
   await expect(workflow).toContainText('Изменения перемещений ещё не учтены в заказах');
   await expect(page.getByText(/Принято строк по фильтрам: 1/)).toBeVisible();
-  await workflow.getByRole('button', { name: 'Учесть принятые в заказах', exact: true }).click();
+  const applyTransfers = workflow.getByRole('button', { name: 'Учесть принятые в заказах', exact: true });
+  await expect(page.getByRole('button', { name: 'Показать список', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Не распределено · 0 SKU/ })).toHaveCount(0);
+  await applyTransfers.focus();
+  await page.keyboard.press('Enter');
   await expect(workflow).toContainText('Все изменения перемещений учтены');
+  await expect(workflow.getByRole('status')).toBeFocused();
   await expect(workflow.getByRole('button', { name: 'Учесть принятые в заказах' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Перемещения', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Заказы', exact: true }).click();
@@ -1628,7 +1633,7 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
   await page.getByRole('button', { name: /Отменить принятие SKU1/ }).click();
   await expect(
     page.getByRole('dialog', { name: 'Отменить принятие перемещений' }),
-  ).toContainText('Учесть принятые в заказах');
+  ).toContainText('После отмены пересчитайте заказы на экране «Перемещения»');
   await page
     .getByRole('button', { name: 'Отменить принятие', exact: true })
     .click();
@@ -1639,6 +1644,7 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
     'В этом направлении больше нет позиций.',
   );
   await page.keyboard.press('Escape');
+  await expect(workflow.getByRole('button', { name: 'Учесть изменения в заказах', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Заказы', exact: true }).click();
   await page.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
   await expect(page.getByText('Все изменения перемещений учтены', { exact: true })).toBeVisible();
@@ -2507,13 +2513,8 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
   await skipped
     .getByRole('button', { name: 'К перемещениям', exact: true })
     .click();
-  await page
-    .getByRole('button', { name: 'Не распределено · 1 SKU', exact: true })
-    .click();
-  await expect(skipped).toBeVisible();
-  await skipped
-    .getByRole('button', { name: 'К перемещениям', exact: true })
-    .click();
+  await expect(page.getByRole('button', { name: 'Не распределено · 1 SKU', exact: true })).toHaveCount(0);
+  await expect(skippedMetric.getByRole('button', { name: 'Показать список', exact: true })).toBeEnabled();
 
   const route = page.getByRole('button', {
     name: 'Открыть перемещение Донор А → Первый',

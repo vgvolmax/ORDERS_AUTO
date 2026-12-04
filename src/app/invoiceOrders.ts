@@ -1,6 +1,7 @@
 import type { AppState } from './appStore';
 import { attachSupplierCatalog } from './catalogSession';
 import { derive, type WorkflowOrder } from './selectors';
+import { ordersNeedRecalculation } from '../domain/transferPosting';
 
 export type InvoiceOrder = WorkflowOrder & { exported: boolean; archivedBasis?: 'export' | 'session' };
 
@@ -24,6 +25,9 @@ function recordedInvoiceOrders(state: AppState): InvoiceOrder[] {
 }
 
 export function selectInvoiceOrders(state: AppState, basis: InvoiceOrderBasis = 'preferred'): InvoiceOrder[] {
+  if (ordersNeedRecalculation(state.rebalance))
+    return basis === 'preferred' ? recordedInvoiceOrders(state) : [];
+
   const exportedIds = new Set(state.exportedOrderIds);
   const live = derive(state).projection.orders.flatMap((order) => {
     const exported = exportedIds.has(order.id);

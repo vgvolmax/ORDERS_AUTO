@@ -1,10 +1,10 @@
 import {
-  activeTransferPosting, ordersNeedRecalculation, recalculateMessage,
+  activeTransferPosting, ordersNeedRecalculation, postingMessage, recalculateMessage, unappliedTransferMessage,
 } from '../../domain/transferPosting';
 import { moneySum } from '../../domain/money';
 import type { OrderLine } from '../../domain/types';
 import { WorkspaceConflictError } from '../../domain/workspace';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { orderToCsv } from '../../export/csv';
 import { canReconcileOrder } from '../../app/invoiceOrders';
 import { useStore } from '../../app/appStore';
@@ -81,7 +81,12 @@ export function OrdersPage({
   const { state, set, commit, saving, shared } = useStore();
   const staleOrders = ordersNeedRecalculation(state.rebalance);
   const readOnly = shared?.sessionEditable === false || shared?.editable === false;
-  const orderActionsDisabled = Boolean(saving || staleOrders || readOnly);
+  const quantityRestriction = readOnly ? 'Заказ доступен только для просмотра.'
+    : staleOrders ? recalculateMessage
+    : activeTransferPosting(state.rebalance) ? postingMessage
+    : undefined;
+  const orderActionsDisabled = Boolean(saving || quantityRestriction);
+  const transferStatus = useRef<HTMLDivElement>(null);
   const { postedAt, ordersApplied } = state.rebalance;
   const lastAcceptedAt = useMemo(() => {
     if (postedAt) return postedAt;
@@ -511,8 +516,8 @@ export function OrdersPage({
         </div>
       </header>
       <section className={`order-transfer-status${staleOrders ? ' has-updates' : ''}`} aria-label="Перемещения в заказах">
-        <div role="status">
-          <strong>{staleOrders ? 'Есть новые перемещения' : 'Все изменения перемещений учтены'}</strong>
+        <div ref={transferStatus} role="status" tabIndex={-1}>
+          <strong>{staleOrders ? unappliedTransferMessage : 'Все изменения перемещений учтены'}</strong>
           <div className="order-transfer-dates">
             <span>{!postedAt && lastAcceptedAt ? 'Последнее известное принятие' : 'Последнее изменение перемещений'} · {workflowTime(lastAcceptedAt)}</span>
             <span>Последний пересчёт заказов · {workflowTime(ordersApplied?.at)}</span>
@@ -520,7 +525,8 @@ export function OrdersPage({
           {staleOrders && <small>Показан предыдущий расчёт. Для проверки и выгрузки пересчитайте заказы.</small>}
         </div>
         {staleOrders && (
-          <OrderRecalculationButton key={state.workspaceId} label="Пересчитать заказы" disabled={Boolean(busy)} />
+          <OrderRecalculationButton key={state.workspaceId} label="Пересчитать заказы" disabled={Boolean(busy)}
+            onApplied={() => transferStatus.current?.focus({ preventScroll: true })} />
         )}
       </section>
       {exportRecovery}
@@ -849,6 +855,7 @@ export function OrdersPage({
           reviewQueue={reviewOnly}
           exportDisabled={Boolean(pendingExport)}
           saving={Boolean(busy || orderActionsDisabled)}
+          quantityRestriction={quantityRestriction}
           renderMovement={renderOrderMovement}
           onClose={() => setSelectedId(null)}
           onEdit={(skuCode, _branch, qty) => editOrder(selected, skuCode, qty)}
@@ -873,9 +880,10 @@ export function OrdersPage({
       {selectedSupplier && selectedSupplierOrders.length > 0 && (
         <SupplierOrdersDrawer
           supplier={selectedSupplier}
-          feedback={orderError || (staleOrders ? recalculateMessage : '')}
+          feedback={orderError}
           dataIssues={derived.projection.dataIssues}
           saving={Boolean(busy || orderActionsDisabled)}
+          quantityRestriction={quantityRestriction}
           renderMovement={renderOrderMovement}
           orders={selectedSupplierOrders}
           compareSku={derived.compareSku}

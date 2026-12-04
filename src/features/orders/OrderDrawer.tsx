@@ -26,6 +26,7 @@ export function OrderDrawer({
   renderMovement,
   onReconcile,
   saving = false,
+  quantityRestriction,
   exportError = '',
   exportRecovery,
   lastExport,
@@ -40,6 +41,7 @@ export function OrderDrawer({
   reviewQueue?: boolean;
   exported: boolean;
   saving?: boolean | undefined;
+  quantityRestriction?: string | undefined;
   exportError?: string;
   exportRecovery?: ReactNode;
   lastExport?: Pick<WorkflowOrder, 'totalAmount' | 'exportedAt'> | undefined;
@@ -101,7 +103,7 @@ export function OrderDrawer({
             className={line.orderQty !== line.calculatedQty ? 'manual-qty' : ''}
             aria-label={`Количество ${line.skuCode}`}
             value={line.orderQty}
-            disabled={line.excluded}
+            disabled={line.excluded || Boolean(quantityRestriction)}
             onCommit={(qty) => onEdit(line.skuCode, line.branch, qty)}
           />
           <Button
@@ -201,6 +203,7 @@ export function OrderDrawer({
           Последняя выгрузка: {lastExport.totalAmount === null ? 'сумма неизвестна' : money(lastExport.totalAmount)}
           {lastExport.exportedAt && ` · ${new Date(lastExport.exportedAt).toLocaleString('ru-RU')}`}
         </p>}
+        {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
         {exportError && <Alert tone="danger">{exportError}</Alert>}
         {exportRecovery}
 
