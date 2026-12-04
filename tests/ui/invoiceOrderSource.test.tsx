@@ -4,7 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { StoreContext } from '../../src/app/appStore';
 import { workspaceFromState } from '../../src/app/workspaceSession';
 import { saveWorkspace } from '../../src/persistence/workspaces';
-import { selectInvoiceOrders } from '../../src/app/invoiceOrders';
+import { selectArchivedInvoiceOrders, selectInvoiceOrders } from '../../src/app/invoiceOrders';
 import { useInvoiceOrders } from '../../src/features/invoices/useInvoiceOrders';
 import { baseState } from './renderWithStore';
 import type { ReactNode } from 'react';
@@ -82,5 +82,29 @@ it('keeps a previously exported order as a reconciliation source after its live 
   expect(selectInvoiceOrders(changed, 'current')).toEqual([]);
   expect(selectInvoiceOrders({ ...changed, reviewedOrderIds: [lenina] }, 'current')).toMatchObject([
     { id: lenina, lines: [{ orderQty: 3 }] },
+  ]);
+});
+
+it('waits for recalculation of live quantities but keeps verified export snapshots available', () => {
+  const state = baseState({
+    reviewedOrderIds: [lenina, stupino],
+    exportedOrderIds: [lenina, stupino],
+  });
+  const snapshot = selectInvoiceOrders(state).find(({ id }) => id === lenina)!;
+  const pending = {
+    ...state,
+    exportedOrders: [snapshot],
+    rebalance: {
+      ...state.rebalance,
+      acceptedRevision: 1,
+      ordersApplied: { revision: 0, transfers: [] },
+    },
+  };
+  expect(selectInvoiceOrders(pending, 'current')).toEqual([]);
+  expect(selectInvoiceOrders(pending)).toMatchObject([
+    { id: lenina, archivedBasis: 'export', lines: snapshot.lines },
+  ]);
+  expect(selectArchivedInvoiceOrders(pending, state.catalog)).toMatchObject([
+    { id: lenina, archivedBasis: 'export', lines: snapshot.lines },
   ]);
 });

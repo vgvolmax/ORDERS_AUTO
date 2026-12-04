@@ -67,6 +67,7 @@ export function SupplierOrdersDrawer({
   widthPreferences,
   onWidthsChange,
   saving = false,
+  quantityRestriction,
   feedback,
   dataIssues,
 }: {
@@ -74,6 +75,7 @@ export function SupplierOrdersDrawer({
   feedback?: string | undefined;
   dataIssues?: ValidationIssue[] | undefined;
   saving?: boolean | undefined;
+  quantityRestriction?: string | undefined;
   widthPreferences?: Record<string, number> | undefined;
   onWidthsChange?: ((value: Record<string, number>) => void) | undefined;
   renderMovement?: ((line: OrderLine) => ReactNode) | undefined;
@@ -279,6 +281,7 @@ export function SupplierOrdersDrawer({
           </button>
         </div>
 
+        {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
         {feedback && <Alert tone="danger">{feedback}</Alert>}
         <div className="supplier-review-actions">
           {onReconcile && (
@@ -503,7 +506,7 @@ export function SupplierOrdersDrawer({
                               }
                               aria-label={`Количество ${row.skuCode} ${branch}`}
                               value={cell.line.orderQty}
-                              disabled={cell.line.excluded}
+                              disabled={cell.line.excluded || Boolean(quantityRestriction)}
                               onCommit={(qty) =>
                                 onEdit(cell.order, row.skuCode, qty)
                               }

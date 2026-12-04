@@ -34,6 +34,7 @@ export function QuantityInput({
     pending = useRef(0),
     sequence = useRef(0),
     rejectedDraft = useRef<{ previousValue: number; savedQuantity?: number | undefined } | null>(null);
+  const visibleError = props.disabled ? '' : error;
   committed.current = value;
   useAppBoxDraft(Boolean(rejectedDraft.current) || draft === '' || !Number.isFinite(Number(draft)) || Number(draft) < 0, () => {
     rejectedDraft.current = null;
@@ -84,11 +85,11 @@ export function QuantityInput({
         type="number"
         min="0"
         step={step}
-        value={draft}
+        value={props.disabled ? value : draft}
         aria-busy={saving > 0}
-        aria-invalid={Boolean(error)}
+        aria-invalid={Boolean(visibleError)}
         aria-describedby={
-          [props['aria-describedby'], error ? errorId : null]
+          [props['aria-describedby'], visibleError ? errorId : null]
             .filter(Boolean)
             .join(' ') || undefined
         }
@@ -105,10 +106,10 @@ export function QuantityInput({
           }
         }}
       />
-      {error && (
+      {visibleError && (
         <>
           <small id={errorId} className="danger-text" role="alert">
-            {error}
+            {visibleError}
           </small>
           {rejectedDraft.current && (
             <button type="button" className="link" onClick={() => {

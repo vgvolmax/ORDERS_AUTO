@@ -1,7 +1,8 @@
 import { WorkspaceConflictError, type RebalanceWorkspace } from './workspace';
 
 export const postingMessage = 'Сохраняются перемещения. Просмотр доступен, изменения можно внести после сохранения.';
-export const recalculateMessage = 'Есть новые перемещения. Сначала пересчитайте заказы.';
+export const unappliedTransferMessage = 'Изменения перемещений ещё не учтены в заказах';
+export const recalculateMessage = `${unappliedTransferMessage}. Сначала пересчитайте заказы.`;
 
 export function ordersNeedRecalculation(rebalance: RebalanceWorkspace): boolean {
   return rebalance.ordersApplied !== undefined &&

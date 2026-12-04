@@ -85,8 +85,10 @@ export function InvoicesPage({
   initialHistory?: boolean;
 }) {
   const [basis, setBasis] = useState<InvoiceOrderBasis>('preferred');
-  const { sources, sourceId, selectSource, orders, skuCodes, currentDemand = noDemand, loading, error, historyError, verifySource } =
-    useInvoiceOrders(initialSourceId, basis);
+  const {
+    sources, sourceId, selectSource, orders, skuCodes, currentDemand = noDemand,
+    loading, error, historyError, pendingRecalculation, verifySource,
+  } = useInvoiceOrders(initialSourceId, basis);
   const currentSource = sourceId === sources[0]?.id;
   const [view, setView] = useState<'compare' | 'history'>(initialHistory ? 'history' : 'compare');
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof loadInvoiceHistoryOverview>> | null>(null);
@@ -142,6 +144,7 @@ export function InvoicesPage({
     () => completeSelection ? orderFingerprint(sourceId, selectedOrders, skuCodes) : null,
     [completeSelection, sourceId, selectedOrders, skuCodes],
   );
+  const waitingForComparisonOrders = pendingRecalculation && scope === null;
   const historyId = historyOrderKey(sourceId, selectedIds);
   const activeRecord = records.find(({ id }) => id === historyId);
   const saved = lastClosedInvoiceHistory(activeRecord);
@@ -271,8 +274,9 @@ export function InvoicesPage({
     latest.current = { context, scope };
   }, [context, scope]);
   useLayoutEffect(() => {
-    if (comparison && comparison.scope !== scope) setInvalidated(true);
-  }, [comparison, scope]);
+    if (comparison && comparison.scope !== scope && !waitingForComparisonOrders)
+      setInvalidated(true);
+  }, [comparison, scope, waitingForComparisonOrders]);
   useEffect(() => () => {
     fileSequence.current++;
     actionSequence.current++;
@@ -764,6 +768,15 @@ export function InvoicesPage({
             <Alert tone={orders.length ? 'warning' : 'danger'}>{error}</Alert>
           ) : null}
           {historyError && <Alert tone="warning">{historyError}</Alert>}
+          {pendingRecalculation && (
+            <Alert tone="warning">
+              Изменения перемещений ещё не учтены в заказах.{' '}
+              {currentSource ? 'Для сверки текущих заказов пересчитайте их в разделе «Заказы».'
+                : 'Для сверки текущих заказов откройте этот сеанс и пересчитайте заказы.'}{' '}
+              Выгруженные версии доступны для сверки.
+              {comparison && waitingForComparisonOrders && ' Черновик сохранён в этом окне.'}
+            </Alert>
+          )}
           {loading ? (
             <Alert>Загрузка заказов…</Alert>
           ) : orders.length > 0 ? (
@@ -774,10 +787,10 @@ export function InvoicesPage({
               maxHeight="min(32vh, 300px)"
               emptyMessage="По заданным фильтрам нет заказов."
             />
-          ) : !error ? (
+          ) : !error && !pendingRecalculation ? (
             <EmptyState>В сеансе нет проверенных или выгруженных заказов с позициями для сверки.</EmptyState>
           ) : null}
-          {selectionUnavailable && (
+          {selectionUnavailable && !pendingRecalculation && (
             <Alert tone="warning">Часть выбранных заказов недоступна. Снимите выбор и отметьте нужные заказы одного поставщика.</Alert>
           )}
         </section>
@@ -868,7 +881,7 @@ export function InvoicesPage({
         </section>
       </div>
 
-      {comparison && !visibleComparison && (
+      {comparison && !visibleComparison && !waitingForComparisonOrders && (
         <Alert tone="warning">
           {comparison.scope !== scope || invalidated ? 'Заказы изменились или сеанс недоступен.' : 'Состав счетов изменился.'}
           {' '}Повторите сверку, чтобы открыть актуальный результат и экспорт.

@@ -1,8 +1,8 @@
-import { activeTransferPosting, ordersNeedRecalculation } from '../../domain/transferPosting';
+import { activeTransferPosting, ordersNeedRecalculation, unappliedTransferMessage } from '../../domain/transferPosting';
 import { moneySum } from '../../domain/money';
 import { VirtualTable } from '../../components/VirtualTable';
 import { productColumns } from '../../components/productColumns';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useDurableDraft } from '../../app/useDurableDraft';
 import { useStore, type AppState } from '../../app/appStore';
 import { purchasingWithPostedTransfers } from '../../app/selectors';
@@ -114,6 +114,14 @@ export function RebalancingPage() {
   const [acceptanceCompleted, setAcceptanceCompleted] = useState(0);
   const posting = Boolean(activeTransferPosting(r));
   const pendingOrders = ordersNeedRecalculation(r);
+  const transferStatus = useRef<HTMLElement>(null);
+  const onlyNewAcceptances = useMemo(() => {
+    if (!pendingOrders) return false;
+    const applied = r.ordersApplied?.transfers ?? [];
+    if (r.accepted.length <= applied.length) return false;
+    const acceptedIds = new Set(r.accepted.map(({ transferId }) => transferId));
+    return applied.every(({ transferId }) => acceptedIds.has(transferId));
+  }, [pendingOrders, r.accepted, r.ordersApplied?.transfers]);
   const coordinator = store.shared;
   const readOnly = coordinator?.sessionEditable === false || coordinator?.editable === false;
   const acceptedDiagnostics = useMemo(() => d.snapshot && r.accepted.length
@@ -662,16 +670,15 @@ export function RebalancingPage() {
               ) : (
                 'Нет расчёта'
               )}
-              <button
-                className="link"
-                disabled={busy}
-                onClick={() => {
+              {r.proposal?.algorithmVersion === ALGORITHM_VERSION &&
+                coverage.skipped.skuCount > 0 && !(tab === 'results' && showSkipped) && (
+                <button className="link" disabled={busy} onClick={() => {
                   setShowSkipped(true);
                   edit({ tab: 'results' });
-                }}
-              >
-                Показать список
-              </button>
+                }}>
+                  Показать список
+                </button>
+              )}
             </>
           }
           note={`${coverage.skipped.skuCount} SKU · остаток после предложений`}
@@ -694,14 +701,15 @@ export function RebalancingPage() {
           className={`order-transfer-status${pendingOrders ? ' has-updates' : ''}`}
           aria-label="Перемещения в заказах"
         >
-          <strong role="status">{pendingOrders
-            ? 'Изменения перемещений ещё не учтены в заказах'
+          <strong ref={transferStatus} role="status" tabIndex={-1}>{pendingOrders
+            ? unappliedTransferMessage
             : 'Все изменения перемещений учтены'}</strong>
           {pendingOrders && (
             <OrderRecalculationButton
               key={state.workspaceId}
-              label="Учесть принятые в заказах"
+              label={onlyNewAcceptances ? 'Учесть принятые в заказах' : 'Учесть изменения в заказах'}
               disabled={busy || Boolean(confirmation)}
+              onApplied={() => transferStatus.current?.focus({ preventScroll: true })}
             />
           )}
         </section>
@@ -774,15 +782,6 @@ export function RebalancingPage() {
                 />
               ) : (
                 <>
-                  <div className="rebalance-result-switch">
-                    <Button
-                      className="secondary"
-                      onClick={() => setShowSkipped(true)}
-                    >
-                      Не распределено · {r.proposal?.skippedSkus?.length ?? '—'}{' '}
-                      SKU
-                    </Button>
-                  </div>
                   <ResultsTable
                     acceptanceCompleted={acceptanceCompleted}
                     key={`${state.workspaceId}:${state.snapshotId}:${

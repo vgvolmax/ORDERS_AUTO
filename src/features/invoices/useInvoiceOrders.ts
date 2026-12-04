@@ -4,12 +4,13 @@ import { useStore } from '../../app/appStore';
 import { selectArchivedInvoiceOrders, selectInvoiceOrders, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
 import { stateFromWorkspace } from '../../app/workspaceSession';
 import { loadSupplierCatalog } from '../../persistence/supplierCatalog';
+import { ordersNeedRecalculation } from '../../domain/transferPosting';
 import type { WorkspaceMetadata } from '../../domain/workspace';
 import { listWorkspaces, loadWorkspace, readActiveWorkspaceRevision } from '../../persistence/workspaces';
 
 type ArchiveOrders =
-  | { id: string; orders: InvoiceOrder[]; skuCodes: readonly string[]; error?: never }
-  | { id: string; orders?: never; skuCodes?: never; error: string };
+  | { id: string; orders: InvoiceOrder[]; skuCodes: readonly string[]; pendingRecalculation: boolean; error?: never }
+  | { id: string; orders?: never; skuCodes?: never; pendingRecalculation?: never; error: string };
 
 const noOrders: readonly InvoiceOrder[] = [];
 const noSkuCodes: readonly string[] = [];
@@ -51,7 +52,10 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
         const archivedState = stateFromWorkspace(workspace);
         const orders = selectArchivedInvoiceOrders(archivedState, state.catalog);
         const skuCodes = archivedState.minMax?.skus.map(({ code }) => code) ?? noSkuCodes;
-        if (current) setArchive({ id: archiveId, orders, skuCodes });
+        if (current) setArchive({
+          id: archiveId, orders, skuCodes,
+          pendingRecalculation: ordersNeedRecalculation(archivedState.rebalance),
+        });
       })
       .catch(() => {
         if (current) setArchive({ id: archiveId, error: 'Не удалось открыть заказы этого сеанса. Выберите другой сеанс.' });
@@ -76,6 +80,9 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     sourceId,
     selectSource: (id: string) => setArchiveId(id === currentId ? null : id),
     orders: archiveId ? selectedArchive?.orders ?? noOrders : currentOrders,
+    pendingRecalculation: archiveId
+      ? selectedArchive?.pendingRecalculation ?? false
+      : ordersNeedRecalculation(state.rebalance),
     skuCodes: archiveId ? selectedArchive?.skuCodes ?? noSkuCodes : currentSkuCodes,
     loading: Boolean(archiveId && !selectedArchive),
     error: selectedArchive?.error ?? '',

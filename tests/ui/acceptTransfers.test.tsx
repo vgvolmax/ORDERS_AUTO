@@ -56,7 +56,7 @@ it('shows the selected route, SKU count and amount in the acceptance confirmatio
   expect(dialog).toHaveTextContent('Получатели · Получатель');
   expect(dialog).toHaveTextContent('SKU · 1');
   expect(dialog).toHaveTextContent('Сумма по справочным ценам MIN/MAX');
-  expect(dialog).toHaveTextContent('Учесть принятые в заказах');
+  expect(dialog).toHaveTextContent('кнопку учёта перемещений на этом экране');
 });
 it('summarizes multiple selected donors and keeps missing prices unknown', () => {
   const initial = () => {

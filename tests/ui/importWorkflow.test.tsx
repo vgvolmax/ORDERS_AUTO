@@ -243,7 +243,7 @@ describe('import workflow', () => {
     expect(await loadActiveWorkspace()).toEqual(original);
 
     const update = XLSX.read(buildMinMaxFixture(), { type: 'array' });
-    update.Props = { Title: 'Новый отчёт' };
+    XLSX.utils.sheet_add_aoa(update.Sheets[update.SheetNames[0]!]!, [[4]], { origin: 'D4' });
     const updatedBytes = XLSX.write(update, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
     fireEvent.change(weeklyInput, {
       target: { files: [asFile(updatedBytes, 'weekly.xlsx', '')] },
@@ -256,7 +256,7 @@ describe('import workflow', () => {
   });
 });
 
-it('keeps the same working week when the identical MIN/MAX file is uploaded again', async () => {
+it('keeps the same working week when the re-saved MIN/MAX has the same business values', async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   render(<App />);
   const inputs = await screen.findAllByLabelText(/выбрать файл/i);
@@ -266,7 +266,11 @@ it('keeps the same working week when the identical MIN/MAX file is uploaded agai
   const proceed = screen.getByRole('button', { name: /перейти к потребности/i });
   await waitFor(() => expect(proceed).toBeEnabled());
   const original = await loadActiveWorkspace();
-  fireEvent.change(inputs[0]!, { target: { files: [asFile(bytes, 'переименованный.xlsx', '')] } });
+  const workbook = XLSX.read(bytes, { type: 'array' });
+  workbook.Props = { Author: 'Другой автор' };
+  const resaved = XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+  expect(new Uint8Array(resaved)).not.toEqual(new Uint8Array(bytes));
+  fireEvent.change(inputs[0]!, { target: { files: [asFile(resaved, 'переименованный.xlsx', '')] } });
   const duplicate = await screen.findByRole('dialog', { name: 'В файле тот же отчёт MIN/MAX' });
   expect(duplicate).toHaveTextContent('Выбранный файл: переименованный.xlsx');
   fireEvent.click(within(duplicate).getByRole('button', { name: 'Продолжить текущий сеанс' }));

@@ -9,7 +9,7 @@ import { parseSupplierWorkbook } from '../../import/supplierParser';
 import { Dialog } from '../../components/Dialog';
 import { Alert, Button } from '../../components/ui';
 import { ImportIssues } from './ImportIssues';
-import { loadWorkspaceFile } from '../../persistence/workspaces';
+import { canonicalMinMaxReport } from '../../domain/minMaxReportKey';
 import { collectPurchasingIssues } from '../../domain/purchasingIssues';
 import { SharedCatalogPanel } from '../suppliers/SharedCatalogPanel';
 
@@ -84,24 +84,6 @@ export function ImportPage() {
     try {
       const bytes = await file.arrayBuffer();
       if (reads.current[kind] !== token) return;
-      const activeFile = state.rawImports.minMax;
-      if (
-        !shared?.openReport && kind === 'min' && !startNewSession &&
-        activeFile?.parserVersion === MIN_MAX_PARSER_VERSION &&
-        activeFile.size === bytes.byteLength
-      ) {
-        const saved = await loadWorkspaceFile(activeFile.fileId);
-        if (reads.current[kind] !== token) return;
-        const incoming = new Uint8Array(bytes);
-        if (
-          saved?.bytes.byteLength === incoming.byteLength &&
-          new Uint8Array(saved.bytes).every((byte, index) => byte === incoming[index])
-        ) {
-          if (file.name !== activeFile.name) setDuplicate(file);
-          else set({ toast: 'Этот отчёт MIN/MAX уже загружен. Продолжайте работу в текущем сеансе.' });
-          return;
-        }
-      }
       const result =
         kind === 'min'
           ? parseMinMaxWorkbook(
@@ -120,6 +102,15 @@ export function ImportPage() {
             'Файл не принят. Проверьте формат отчёта.',
         }));
         return;
+      }
+      if (!shared && kind === 'min' && !startNewSession && state.minMax) {
+        const incoming = canonicalMinMaxReport(result.data as NonNullable<typeof state.minMax>, result.issues);
+        const active = canonicalMinMaxReport(state.minMax, state.minMaxIssues);
+        if (incoming === active) {
+          if (file.name !== state.minMaxFileName) setDuplicate(file);
+          else set({ toast: 'Этот отчёт MIN/MAX уже загружен. Продолжайте работу в текущем сеансе.' });
+          return;
+        }
       }
       const ref = {
         fileId: crypto.randomUUID(),
