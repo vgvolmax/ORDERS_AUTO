@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { InvoiceOrder, InvoiceOrderBasis } from '../../app/invoiceOrders';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { InvoiceOrdersPausedError, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
 import { BrandIcon } from '../../components/BrandIcon';
 import { Dialog } from '../../components/Dialog';
 import { VirtualTable, type VirtualColumn } from '../../components/VirtualTable';
@@ -73,22 +73,35 @@ const sameInvoiceBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length
 const noDemand: readonly { skuCode: string; branch: string; purchaseStatus: StockStatus }[] = [];
 const stockKey = (branch: string, skuCode: string) => JSON.stringify([normalizeKey(branch), skuCode]);
 
+export type InvoiceDraftSelection = {
+  sourceId: string;
+  orderIds: readonly string[];
+  comparing: boolean;
+  hasFiles: boolean;
+};
+
 export function InvoicesPage({
   initialOrderIds = noOrders,
   initialSourceId,
   onDirtyChange,
+  onDraftSelection,
+  active = true,
+  saveRecovery,
   initialHistory = false,
 }: {
   initialOrderIds?: readonly string[];
   initialSourceId?: string | undefined;
   onDirtyChange?: (dirty: boolean) => void;
+  onDraftSelection?: (selection: InvoiceDraftSelection | null) => void;
+  active?: boolean;
+  saveRecovery?: ReactNode;
   initialHistory?: boolean;
 }) {
   const [basis, setBasis] = useState<InvoiceOrderBasis>('preferred');
   const {
     sources, sourceId, selectSource, orders, skuCodes, currentDemand = noDemand,
     loading, error, historyError, historyReadOnly = false, historyWorkspace, historyBlocked,
-    pendingRecalculation, verifySource,
+    pendingRecalculation, transferSaving, verifySource,
   } = useInvoiceOrders(initialSourceId, basis);
   const currentSource = sourceId === sources[0]?.id;
   const [view, setView] = useState<'compare' | 'history'>(initialHistory ? 'history' : 'compare');
@@ -151,7 +164,7 @@ export function InvoicesPage({
     () => completeSelection ? orderFingerprint(sourceId, selectedOrders, skuCodes) : null,
     [completeSelection, sourceId, selectedOrders, skuCodes],
   );
-  const waitingForComparisonOrders = pendingRecalculation && scope === null;
+  const waitingForComparisonOrders = (pendingRecalculation || transferSaving) && scope === null;
   const historyId = historyOrderKey(sourceId, selectedIds);
   const activeRecord = records.find(({ id }) => id === historyId);
   const saved = lastClosedInvoiceHistory(activeRecord);
@@ -219,7 +232,7 @@ export function InvoicesPage({
   }, []);
 
   useEffect(() => {
-    if (view !== 'history') return;
+    if (!active || view !== 'history') return;
     const load = new AbortController();
     let pending = false;
     let team = false;
@@ -255,7 +268,7 @@ export function InvoicesPage({
       window.clearInterval(timer);
       window.removeEventListener('focus', focus);
     };
-  }, [view, overviewReload]);
+  }, [active, view, overviewReload]);
 
   useEffect(() => {
     if (!resume || sourceId !== resume.sourceId || loading) return;
@@ -306,6 +319,11 @@ export function InvoicesPage({
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [hasEdits]);
+
+  useLayoutEffect(() => {
+    onDraftSelection?.({ sourceId, orderIds: selectedIds, comparing: view === 'compare', hasFiles: reading || files.length > 0 });
+    return () => onDraftSelection?.(null);
+  }, [sourceId, selectedIds, view, reading, files.length, onDraftSelection]);
 
   const normalizedOrderQuery = orderQuery.trim().toLocaleLowerCase('ru-RU');
   const visibleOrders = orders.filter((order) => {
@@ -457,10 +475,14 @@ export function InvoicesPage({
     setActionError('');
     try {
       try {
-        await verifySource();
+        const ids = new Set(selectedIds);
+        await verifySource((latestOrders, latestSkuCodes) => {
+          const selected = latestOrders.filter(({ id }) => ids.has(id));
+          return selected.length === ids.size && orderFingerprint(sourceId, selected, latestSkuCodes) === scope;
+        });
       } catch (failure) {
         if (isCurrent()) {
-          setInvalidated(true);
+          if (!(failure instanceof InvoiceOrdersPausedError)) setInvalidated(true);
           setActionError(
             failure instanceof Error ? failure.message : 'Не удалось проверить актуальность рабочего сеанса.',
           );
@@ -719,6 +741,7 @@ export function InvoicesPage({
           loading={overviewLoading}
           readOnly={historyReadOnly}
           writeBlocked={Boolean(historyBlocked)}
+          saveRecovery={saveRecovery}
           onReload={() => setOverviewReload((value) => value + 1)}
           onRefresh={(next) => { setRecords(next); setOverviewReload((value) => value + 1); }}
           sessionTitle={historySessionTitle}
@@ -807,7 +830,14 @@ export function InvoicesPage({
             <Alert tone={orders.length ? 'warning' : 'danger'}>{error}</Alert>
           ) : null}
           {historyError && <Alert tone="warning">{historyError}</Alert>}
-          {pendingRecalculation && (
+          {transferSaving && (
+            <Alert tone="warning">
+              Текущие заказы станут доступны после сохранения перемещений и пересчёта.
+              {' '}Выгруженные версии доступны для сверки.
+              {comparison && waitingForComparisonOrders && ' Черновик сохранён в этом окне.'}
+            </Alert>
+          )}
+          {pendingRecalculation && !transferSaving && (
             <Alert tone="warning">
               Изменения перемещений ещё не учтены в заказах.{' '}
               {historyReadOnly ? 'Сотрудник с правом редактирования сможет пересчитать текущие заказы.'
@@ -971,6 +1001,7 @@ export function InvoicesPage({
         innReadOnly={Boolean(savedParty || detectedInn)}
         unverifiedFileNames={unverifiedFiles.map(({ name }) => name)}
         confirmations={confirmations} noDocuments={!readyFiles.length} busy={historyBusy}
+        saveRecovery={saveRecovery}
         unavailable={activeClosing ? undefined : closingError}
         onClose={() => setClosing(null)} onSave={saveHistory} onConfirm={saveConfirmations} />}
       {confirmation && (

@@ -43,7 +43,7 @@ import { checkOrderLines, checkOrderReview } from './orderCollaboration';
 import { SupplierOrdersDrawer } from './SupplierOrdersDrawer';
 
 type ExportMode = 'ALL' | 'REVIEWED';
-type ExportRecord = { orders: WorkflowOrder[]; allowBelowThreshold: boolean; time: string };
+export type OrderExportRecord = { orders: WorkflowOrder[]; allowBelowThreshold: boolean; time: string };
 type Exclusion = { orderIds: string[]; skuCode: string; excluded: boolean };
 
 const staleExportMessage =
@@ -77,7 +77,13 @@ function renderOrderMovement(line: OrderLine) {
 
 export function OrdersPage({
   onReconcile,
-}: { onReconcile?: (orderIds: string[]) => void } = {}) {
+  pendingExport: pendingFromApp,
+  onPendingExportChange,
+}: {
+  onReconcile?: (orderIds: string[]) => void;
+  pendingExport?: OrderExportRecord | null;
+  onPendingExportChange?: (record: OrderExportRecord | null) => void;
+} = {}) {
   const { state, set, commit, saving, shared } = useStore();
   const staleOrders = ordersNeedRecalculation(state.rebalance);
   const readOnly = shared?.sessionEditable === false || shared?.editable === false;
@@ -103,7 +109,9 @@ export function OrdersPage({
   const [selectedSupplier, setSelectedSupplier] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const [exportError, setExportError] = useState('');
-  const [pendingExport, setPendingExport] = useState<ExportRecord | null>(null);
+  const [localPendingExport, setLocalPendingExport] = useState<OrderExportRecord | null>(null);
+  const pendingExport = pendingFromApp === undefined ? localPendingExport : pendingFromApp;
+  const setPendingExport = onPendingExportChange ?? setLocalPendingExport;
   const [orderError, setOrderError] = useState('');
   const [exclusion, setExclusion] = useState<Exclusion | null>(null);
   const [reviewOnly, setReviewOnly] = usePreference('orders:reviewOnly', false);
@@ -215,7 +223,7 @@ export function OrdersPage({
     set({ toast: detail });
   }
 
-  const markExported = async ({ orders: exported, allowBelowThreshold, time }: ExportRecord) => {
+  const markExported = async ({ orders: exported, allowBelowThreshold, time }: OrderExportRecord) => {
     const payloads = new Map(exported.map((o) => [o.id, orderToCsv(o)]));
     const patch = (current: typeof state) => {
       if (

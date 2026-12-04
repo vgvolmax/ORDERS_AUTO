@@ -1,9 +1,12 @@
 import type { AppState } from './appStore';
 import { attachSupplierCatalog } from './catalogSession';
 import { derive, type WorkflowOrder } from './selectors';
-import { ordersNeedRecalculation } from '../domain/transferPosting';
+import { activeTransferPosting, ordersNeedRecalculation } from '../domain/transferPosting';
+import type { RebalanceWorkspace } from '../domain/workspace';
 
 export type InvoiceOrder = WorkflowOrder & { exported: boolean; archivedBasis?: 'export' | 'session' };
+
+export class InvoiceOrdersPausedError extends Error {}
 
 export type InvoiceOrderBasis = 'preferred' | 'current';
 
@@ -24,8 +27,13 @@ function recordedInvoiceOrders(state: AppState): InvoiceOrder[] {
   }));
 }
 
+export function transfersBeingSaved(rebalance: RebalanceWorkspace): boolean {
+  const posting = activeTransferPosting(rebalance);
+  return Boolean(posting && posting.kind !== 'invoiceHistory');
+}
+
 export function selectInvoiceOrders(state: AppState, basis: InvoiceOrderBasis = 'preferred'): InvoiceOrder[] {
-  if (ordersNeedRecalculation(state.rebalance))
+  if (ordersNeedRecalculation(state.rebalance) || transfersBeingSaved(state.rebalance))
     return basis === 'preferred' ? recordedInvoiceOrders(state) : [];
 
   const exportedIds = new Set(state.exportedOrderIds);

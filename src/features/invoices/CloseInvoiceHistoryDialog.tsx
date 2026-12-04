@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { StatusBadge } from '../../components/StatusBadge';
 import { Alert, Button, Input, Select } from '../../components/ui';
@@ -15,7 +15,7 @@ interface Entry {
   line: HistoryPositionGroup['lines'][number];
 }
 
-export function CloseInvoiceHistoryDialog({ groups, previous, initialName, initialInn, innReadOnly, unverifiedFileNames, confirmations, noDocuments, busy, unavailable, onClose, onSave, onConfirm }: {
+export function CloseInvoiceHistoryDialog({ groups, previous, initialName, initialInn, innReadOnly, unverifiedFileNames, confirmations, noDocuments, busy, unavailable, saveRecovery, onClose, onSave, onConfirm }: {
   groups: HistoryPositionGroup[];
   previous: readonly InvoiceHistoryOrder[];
   initialName: string;
@@ -26,6 +26,7 @@ export function CloseInvoiceHistoryDialog({ groups, previous, initialName, initi
   noDocuments: boolean;
   busy: boolean;
   unavailable?: string | undefined;
+  saveRecovery?: ReactNode;
   onClose: () => void;
   onSave: (supplier: { name: string; inn: string }, decisions: ReadonlyMap<string, HistoryDecision>) => Promise<void>;
   onConfirm: (supplier: { name: string; inn: string }, keys: string[]) => Promise<void>;
@@ -103,6 +104,7 @@ export function CloseInvoiceHistoryDialog({ groups, previous, initialName, initi
   }
 
   return <Dialog title="Завершить сверку" size="wide" onClose={() => { if (!busy) onClose(); }} actions={<>
+    {busy && saveRecovery}
     <Button className="secondary" onClick={onClose} disabled={busy}>Отмена</Button>
     {!noDocuments && newConfirmations.length > 0 && <Button className="secondary" onClick={() => void submit(true)} disabled={disabled}>
       Зафиксировать подтверждённые отказы

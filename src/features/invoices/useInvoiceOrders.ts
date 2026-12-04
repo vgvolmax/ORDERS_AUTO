@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { derive } from '../../app/selectors';
 import { useStore } from '../../app/appStore';
-import { selectArchivedInvoiceOrders, selectInvoiceOrders, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
+import {
+  InvoiceOrdersPausedError, selectArchivedInvoiceOrders, selectInvoiceOrders, transfersBeingSaved,
+  type InvoiceOrder, type InvoiceOrderBasis,
+} from '../../app/invoiceOrders';
+import { attachSupplierCatalog } from '../../app/catalogSession';
 import { stateFromWorkspace } from '../../app/workspaceSession';
 import { loadSupplierCatalog } from '../../persistence/supplierCatalog';
-import { activeTransferPosting, ordersNeedRecalculation, postingStatusMessage } from '../../domain/transferPosting';
+import { activeTransferPosting, ordersNeedRecalculation, postingStatusMessage, postingMessage, recalculateMessage } from '../../domain/transferPosting';
 import type { WorkspaceMetadata } from '../../domain/workspace';
-import { listWorkspaces, loadWorkspace, readActiveWorkspaceRevision } from '../../persistence/workspaces';
+import { listWorkspaces, loadActiveWorkspace, loadWorkspace, readActiveWorkspaceRevision } from '../../persistence/workspaces';
 
 type ArchiveOrders =
   | { id: string; orders: InvoiceOrder[]; skuCodes: readonly string[]; pendingRecalculation: boolean; error?: never }
   | { id: string; orders?: never; skuCodes?: never; pendingRecalculation?: never; error: string };
+
+type CheckOrders = (orders: readonly InvoiceOrder[], skuCodes: readonly string[]) => boolean;
 
 const noOrders: readonly InvoiceOrder[] = [];
 const noSkuCodes: readonly string[] = [];
@@ -84,6 +90,7 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     historyWorkspace: { workspaceId: currentId, revision: currentRevision },
     historyBlocked: posting ? postingStatusMessage(posting) : undefined,
     historyReadOnly: shared?.editable === false || shared?.sessionEditable === false,
+    transferSaving: !archiveId && transfersBeingSaved(state.rebalance),
     pendingRecalculation: archiveId
       ? selectedArchive?.pendingRecalculation ?? false
       : ordersNeedRecalculation(state.rebalance),
@@ -91,15 +98,27 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     loading: Boolean(archiveId && !selectedArchive),
     error: selectedArchive?.error ?? '',
     historyError,
-    verifySource: async (checkCurrentStock = false) => {
+    verifySource: async (check?: true | CheckOrders) => {
       if (state.catalog && (await loadSupplierCatalog())?.revision !== state.catalog.revision) {
         throw new Error('Справочник изменился. Обновите страницу и повторите сверку.');
       }
-      if (archiveId && !checkCurrentStock) return;
+      if (archiveId && check !== true) return;
       const active = await readActiveWorkspaceRevision();
-      if (active?.workspaceId !== currentId || active.revision !== currentRevision) {
-        throw new Error('Сеанс изменился. Обновите страницу и выберите заказы заново.');
+      if (active?.workspaceId === currentId) {
+        if (active.revision === currentRevision) return;
+        if (typeof check === 'function') {
+          const latest = await loadActiveWorkspace();
+          if (latest?.workspaceId === currentId) {
+            const fresh = attachSupplierCatalog(stateFromWorkspace(latest), state.catalog);
+            const orders = selectInvoiceOrders(fresh, basis);
+            const skuCodes = fresh.minMax?.skus.map(({ code }) => code) ?? noSkuCodes;
+            if (check(orders, skuCodes)) return;
+            if (transfersBeingSaved(fresh.rebalance)) throw new InvoiceOrdersPausedError(postingMessage);
+            if (ordersNeedRecalculation(fresh.rebalance)) throw new InvoiceOrdersPausedError(recalculateMessage);
+          }
+        }
       }
+      throw new Error('Сеанс изменился. Обновите страницу и выберите заказы заново.');
     },
   };
 }
