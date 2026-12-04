@@ -190,10 +190,10 @@ export function OrdersPage({
       </Button>
     </Alert>
   );
+  const canOpenReconciliation = (order: WorkflowOrder) =>
+    savedExports.has(order.id) || (!staleOrders && canReconcileOrder(order, exportedIds.has(order.id)));
   const eligibleSupplierOrderIds = onReconcile
-    ? selectedSupplierOrders
-      .filter((order) => canReconcileOrder(order, exportedIds.has(order.id)) || savedExports.has(order.id))
-      .map((order) => order.id)
+    ? selectedSupplierOrders.filter(canOpenReconciliation).map((order) => order.id)
     : [];
 
   async function verifyExportRevision(): Promise<void> {
@@ -867,10 +867,11 @@ export function OrdersPage({
             if (await setReviewed(selected.id, true)) setSelectedId(nextReviewId);
           } : undefined}
           onReconcile={
-            onReconcile && (savedExports.has(selected.id) || canReconcileOrder(selected, exportedIds.has(selected.id)))
+            onReconcile && canOpenReconciliation(selected)
               ? () => onReconcile([selected.id])
               : undefined
           }
+          reconcileDisabled={Boolean(saving || busy)}
           onExport={(allowBelowThreshold) =>
             exportSingle(selected, allowBelowThreshold)
           }
@@ -914,6 +915,7 @@ export function OrdersPage({
               ? () => onReconcile(eligibleSupplierOrderIds)
               : undefined
           }
+          reconcileDisabled={Boolean(saving || busy)}
         />
       )}
       {exclusion && (

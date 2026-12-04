@@ -9,6 +9,7 @@ import './windowLayout';
 import './sharedCatalog';
 import './acceptedCatalog';
 import './transferSync';
+import './invoiceAudit';
 
 function supplierLinks(page: Page, skuCode: string) {
   return page.getByRole('button', { name: `Связи ${skuCode}`, exact: true });

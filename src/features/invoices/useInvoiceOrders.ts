@@ -16,7 +16,7 @@ const noOrders: readonly InvoiceOrder[] = [];
 const noSkuCodes: readonly string[] = [];
 
 export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBasis = 'preferred') {
-  const { state } = useStore();
+  const { state, shared } = useStore();
   const [archiveId, setArchiveId] = useState<string | null>(() =>
     initialSourceId && initialSourceId !== state.workspaceId ? initialSourceId : null,
   );
@@ -80,6 +80,7 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     sourceId,
     selectSource: (id: string) => setArchiveId(id === currentId ? null : id),
     orders: archiveId ? selectedArchive?.orders ?? noOrders : currentOrders,
+    historyReadOnly: shared?.editable === false || shared?.sessionEditable === false,
     pendingRecalculation: archiveId
       ? selectedArchive?.pendingRecalculation ?? false
       : ordersNeedRecalculation(state.rebalance),

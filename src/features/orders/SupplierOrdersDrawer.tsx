@@ -67,6 +67,7 @@ export function SupplierOrdersDrawer({
   widthPreferences,
   onWidthsChange,
   saving = false,
+  reconcileDisabled = saving,
   quantityRestriction,
   feedback,
   dataIssues,
@@ -85,6 +86,7 @@ export function SupplierOrdersDrawer({
   compareSku?: (left: string, right: string) => number;
   onClose: () => void;
   onReconcile?: (() => void) | undefined;
+  reconcileDisabled?: boolean;
   onEdit: (
     order: WorkflowOrder,
     skuCode: string,
@@ -285,7 +287,7 @@ export function SupplierOrdersDrawer({
         {feedback && <Alert tone="danger">{feedback}</Alert>}
         <div className="supplier-review-actions">
           {onReconcile && (
-            <Button className="secondary" disabled={saving} onClick={onReconcile}>
+            <Button className="secondary" disabled={reconcileDisabled} onClick={onReconcile}>
               Сверить счёт
             </Button>
           )}

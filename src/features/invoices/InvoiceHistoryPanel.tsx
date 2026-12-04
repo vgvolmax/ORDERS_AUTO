@@ -26,12 +26,13 @@ type Ranking = keyof typeof rankings;
 const date = (value: string) => new Date(value).toLocaleDateString('ru-RU');
 
 export function InvoiceHistoryPanel({
-  records, backupRecords, workspaceName, loading, sessionTitle, onReload, onRefresh, onOpen,
+  records, backupRecords, workspaceName, loading, readOnly = false, sessionTitle, onReload, onRefresh, onOpen,
 }: {
   records: InvoiceHistoryRecord[];
   backupRecords: InvoiceHistoryRecord[];
   workspaceName?: string | undefined;
   loading: boolean;
+  readOnly?: boolean;
   sessionTitle: (record: InvoiceHistoryRecord) => string | undefined;
   onReload: () => void;
   onRefresh: (records: InvoiceHistoryRecord[]) => void;
@@ -121,6 +122,7 @@ export function InvoiceHistoryPanel({
   }
 
   async function readBackup(file: File) {
+    if (readOnly) return;
     setError('');
     setNotice('');
     setBusy(true);
@@ -136,7 +138,7 @@ export function InvoiceHistoryPanel({
   }
 
   async function applyBackup() {
-    if (!restore) return;
+    if (!restore || readOnly) return;
     setBusy(true);
     setError('');
     try {
@@ -162,15 +164,17 @@ export function InvoiceHistoryPanel({
         <Button className="secondary" onClick={() => void download()}>
           {workspaceName ? 'Скачать JSON текущей сессии' : 'Скачать всю историю JSON'}
         </Button>
-        <Button className="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>
-          {workspaceName ? 'Восстановить в текущую сессию' : 'Восстановить из JSON'}
-        </Button>
-        <input ref={fileInput} hidden type="file" accept=".json,application/json" aria-label="Резервная копия истории"
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = '';
-            if (file) void readBackup(file);
-          }} />
+        {!readOnly && <>
+          <Button className="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>
+            {workspaceName ? 'Восстановить в текущую сессию' : 'Восстановить из JSON'}
+          </Button>
+          <input ref={fileInput} hidden type="file" accept=".json,application/json" aria-label="Резервная копия истории"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) void readBackup(file);
+            }} />
+        </>}
       </div>
     </div>
     {loading && <p role="status">Загружаем историю отказов…</p>}
@@ -230,7 +234,7 @@ export function InvoiceHistoryPanel({
       setDetail(null);
       onOpen(record);
     }} />}
-    {restore && preview && <Dialog title="Восстановление истории" onClose={() => { if (!busy) setRestore(null); }} actions={<>
+    {!readOnly && restore && preview && <Dialog title="Восстановление истории" onClose={() => { if (!busy) setRestore(null); }} actions={<>
       <Button className="secondary" disabled={busy} onClick={() => setRestore(null)}>Закрыть</Button>
       <Button disabled={busy || !preview.added.length} onClick={() => void applyBackup()}>Добавить записи</Button>
     </>}>
