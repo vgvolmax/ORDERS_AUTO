@@ -132,16 +132,18 @@ async function write(api: WorkingDocumentStore, command: Command) {
   }
 }
 
-function corrupt(cause?: unknown): Error {
-  return new Error('Данные рабочего документа AppBox повреждены или имеют неизвестный формат.', { cause });
+export class PayloadCorruptionError extends Error {
+  constructor(cause?: unknown) {
+    super('Данные рабочего документа AppBox повреждены или имеют неизвестный формат.', { cause });
+  }
 }
 
 function parseHeader(payload: string): Header {
   try {
-    if (payload.length > maxFieldLength) throw corrupt();
+    if (payload.length > maxFieldLength) throw new PayloadCorruptionError();
     const parsed: unknown = JSON.parse(payload);
     if (typeof parsed !== 'object' || parsed === null || !('format' in parsed) || parsed.format !== format ||
-        !('sections' in parsed) || !Array.isArray(parsed.sections)) throw corrupt();
+        !('sections' in parsed) || !Array.isArray(parsed.sections)) throw new PayloadCorruptionError();
     const names = new Set<string | null>();
     for (const section of parsed.sections) {
       if (!Array.isArray(section) || section.length !== 2 ||
@@ -149,12 +151,12 @@ function parseHeader(payload: string): Header {
           (section[0] === null && parsed.sections.length !== 1) ||
           !Array.isArray(section[1]) || !section[1].length ||
           !section[1].every((id) => typeof id === 'string' && uuid.test(id) && id !== payloadHeaderId))
-        throw corrupt();
+        throw new PayloadCorruptionError();
       names.add(section[0]);
     }
     return parsed as Header;
   } catch (error) {
-    throw corrupt(error);
+    throw new PayloadCorruptionError(error);
   }
 }
 
@@ -173,7 +175,7 @@ async function compress(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 }
 
 async function decompress(payload: string): Promise<Uint8Array[]> {
-  if (payload.length > maxFieldLength) throw corrupt();
+  if (payload.length > maxFieldLength) throw new PayloadCorruptionError();
   const encoded = Uint8Array.from(atob(payload), (symbol) => symbol.charCodeAt(0));
   const reader = inputStream(encoded).pipeThrough(new DecompressionStream('gzip')).getReader();
   const parts: Uint8Array[] = [];
@@ -184,7 +186,7 @@ async function decompress(payload: string): Promise<Uint8Array[]> {
     length += next.value.byteLength;
     if (length > blockBytes) {
       await reader.cancel();
-      throw corrupt();
+      throw new PayloadCorruptionError();
     }
     parts.push(next.value);
   }
@@ -233,7 +235,7 @@ async function decode<T>(
         const parts: string[] = [];
         for (const id of ids) {
           const block = rows.get(id);
-          if (block === undefined) throw corrupt();
+          if (block === undefined) throw new PayloadCorruptionError();
           if (name === 'workspace' || name === 'transferPlan' || name === 'postedTransfers') {
             parts.push(reader.decode(await blockBytesOf(block), { stream: true }));
           } else {
@@ -250,7 +252,7 @@ async function decode<T>(
     }
     return Object.fromEntries(entries) as T;
   } catch (error) {
-    throw corrupt(error);
+    throw new PayloadCorruptionError(error);
   }
 }
 
@@ -358,7 +360,7 @@ async function pinned<T>(read: () => Promise<T>): Promise<T> {
 }
 
 function demandProgress(seen: Set<string>, cursor: string): void {
-  if (seen.has(cursor)) throw corrupt();
+  if (seen.has(cursor)) throw new PayloadCorruptionError();
   seen.add(cursor);
 }
 

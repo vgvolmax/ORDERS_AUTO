@@ -87,7 +87,7 @@ export function InvoicesPage({
   const [basis, setBasis] = useState<InvoiceOrderBasis>('preferred');
   const {
     sources, sourceId, selectSource, orders, skuCodes, currentDemand = noDemand,
-    loading, error, historyError, pendingRecalculation, verifySource,
+    loading, error, historyError, historyReadOnly = false, pendingRecalculation, verifySource,
   } = useInvoiceOrders(initialSourceId, basis);
   const currentSource = sourceId === sources[0]?.id;
   const [view, setView] = useState<'compare' | 'history'>(initialHistory ? 'history' : 'compare');
@@ -97,7 +97,12 @@ export function InvoicesPage({
   const [overviewReload, setOverviewReload] = useState(0);
   const [records, setRecords] = useState(noHistory);
   const [recordsError, setRecordsError] = useState('');
-  const [closing, setClosing] = useState<ReturnType<typeof prepareHistoryPositions> | null>(null);
+  const [closing, setClosing] = useState<{
+    groups: ReturnType<typeof prepareHistoryPositions>;
+    scope: string;
+    fileVersion: string;
+    comparison: Comparison | null;
+  } | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyNotice, setHistoryNotice] = useState('');
   const [loadedHistoryId, setLoadedHistoryId] = useState('');
@@ -196,6 +201,11 @@ export function InvoicesPage({
     comparison && scope !== null && comparison.scope === scope && comparison.fileVersion === fileVersion && !invalidated && !issuerError
       ? comparison
       : null;
+  const activeClosing = closing && closing.scope === scope && closing.fileVersion === fileVersion &&
+    closing.comparison === visibleComparison &&
+    !closed && !historyReadOnly && !incomplete && !pendingArchivedFiles ? closing : null;
+  const closingError = historyReadOnly ? 'История сверки доступна только для просмотра.'
+    : 'Состав сверки изменился. Закройте окно и повторите сверку.';
   useEffect(() => {
     let alive = true;
     void loadInvoiceHistory().then((history) => { if (alive) setRecords(history); })
@@ -268,11 +278,11 @@ export function InvoicesPage({
     resultHeading.current?.focus({ preventScroll: true });
     resultHeading.current?.scrollIntoView?.({ block: 'start' });
   }, [visibleComparison]);
-  const latest = useRef({ context, scope });
+  const latest = useRef({ context, scope, activeClosing });
   useLayoutEffect(() => {
     if (latest.current.context !== context) discardFile();
-    latest.current = { context, scope };
-  }, [context, scope]);
+    latest.current = { context, scope, activeClosing };
+  }, [context, scope, activeClosing]);
   useLayoutEffect(() => {
     if (comparison && comparison.scope !== scope && !waitingForComparisonOrders)
       setInvalidated(true);
@@ -519,6 +529,7 @@ export function InvoicesPage({
   }
 
   function openCloseHistory(rows: ReturnType<typeof compareInvoice>) {
+    if (!scope || closed || historyReadOnly || incomplete || pendingArchivedFiles) return;
     const overlap = records.some((record) => record.id !== historyId && record.sourceId === sourceId
       && record.orderIds.some((id) => selectedSet.has(id)));
     if (overlap) {
@@ -526,8 +537,19 @@ export function InvoicesPage({
       return;
     }
     setActionError('');
-    setClosing(prepareHistoryPositions(selectedOrders, rows, (branch, skuCode) =>
-      stockStatus.get(stockKey(branch, skuCode)) ?? 'unknown'));
+    setClosing({
+      scope,
+      fileVersion,
+      comparison: visibleComparison,
+      groups: prepareHistoryPositions(selectedOrders, rows, (branch, skuCode) =>
+        stockStatus.get(stockKey(branch, skuCode)) ?? 'unknown'),
+    });
+  }
+
+  async function verifyHistoryClosing(opened: NonNullable<typeof closing>) {
+    if (latest.current.activeClosing !== opened) throw new Error(closingError);
+    await verifySource(true);
+    if (latest.current.activeClosing !== opened) throw new Error(closingError);
   }
 
   async function saveConfirmations(party: ClosedInvoiceHistory['supplier'], keys: string[]) {
@@ -535,12 +557,12 @@ export function InvoicesPage({
     checkHistoryIssuer(party);
     setHistoryBusy(true);
     try {
-      await verifySource(true);
+      await verifyHistoryClosing(closing);
       const selected = new Set(keys);
       const event: ConfirmedInvoiceHistory = {
         kind: 'confirmed', at: new Date().toISOString(), supplier: party,
         documents: readyFiles.map(archiveInvoiceFile),
-        positions: closing.flatMap(({ lines }) => lines.filter(({ key }) => selected.has(key))
+        positions: closing.groups.flatMap(({ lines }) => lines.filter(({ key }) => selected.has(key))
           .map(({ key, stockStatus }) => ({ key, stockStatus }))),
       };
       setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0));
@@ -573,12 +595,12 @@ export function InvoicesPage({
     checkHistoryIssuer(party);
     setHistoryBusy(true);
     try {
-      await verifySource(true);
+      await verifyHistoryClosing(closing);
       const at = new Date().toISOString();
       const event: ClosedInvoiceHistory = {
         kind: 'closed', at, supplier: party,
         documents: readyFiles.map(archiveInvoiceFile),
-        orders: buildHistoryOrders(selectedOrders, closing, decisions, at, saved?.orders, confirmations),
+        orders: buildHistoryOrders(selectedOrders, closing.groups, decisions, at, saved?.orders, confirmations),
       };
       setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0));
       setLoadedHistoryId(historyId);
@@ -593,7 +615,7 @@ export function InvoicesPage({
   }
 
   async function reopenHistory() {
-    if (!activeRecord || !closed || historyBusy) return;
+    if (!activeRecord || !closed || historyBusy || historyReadOnly) return;
     setHistoryBusy(true);
     setActionError('');
     try {
@@ -672,6 +694,10 @@ export function InvoicesPage({
       {view === 'history' && <>
         {recordsError && <Alert tone="warning">{recordsError}</Alert>}
         {overviewError && <Alert tone="warning">{overviewError}</Alert>}
+        {Boolean(overview?.workspace?.unreadableSessions?.length) && <Alert tone="warning">
+          История недоступна для сеансов · {overview?.workspace?.unreadableSessions?.join(', ')}.
+          {' '}Показаны данные остальных сеансов.
+        </Alert>}
         {overview?.workspace?.sessions === null && <Alert tone="warning">
           Показана история текущей сессии. Чтобы увидеть сводку по пространству, обновите AppBox.
         </Alert>}
@@ -680,6 +706,7 @@ export function InvoicesPage({
           backupRecords={records}
           workspaceName={overview?.workspace?.sessions ? overview.workspace.name : undefined}
           loading={overviewLoading}
+          readOnly={historyReadOnly}
           onReload={() => setOverviewReload((value) => value + 1)}
           onRefresh={(next) => { setRecords(next); setOverviewReload((value) => value + 1); }}
           sessionTitle={historySessionTitle}
@@ -825,7 +852,7 @@ export function InvoicesPage({
               <BrandIcon name="swap" /> {action === 'Сверка…' ? action : 'Сравнить'}
             </Button>
           </div>
-          {completeSelection && !files.length && !reading && !closed && !hasArchivedFiles && <Button className="secondary"
+          {!historyReadOnly && completeSelection && !files.length && !reading && !closed && !hasArchivedFiles && <Button className="secondary"
             disabled={Boolean(action) || historyBusy}
             onClick={() => openCloseHistory(compareInvoice(selectedOrders, [], skuCodes))}>Зафиксировать отказ без счёта</Button>}
           {reading && <Alert>Читаем счета…</Alert>}
@@ -889,8 +916,8 @@ export function InvoicesPage({
       )}
       {closed && <Alert>
         Итог выбранных заказов уже в истории.{' '}
-        <Button className="secondary" disabled={historyBusy || Boolean(action)}
-          onClick={() => void reopenHistory()}>Переоткрыть сверку</Button>
+        {!historyReadOnly && <Button className="secondary" disabled={historyBusy || Boolean(action)}
+          onClick={() => void reopenHistory()}>Переоткрыть сверку</Button>}
       </Alert>}
       {!closed && pendingArchivedFiles && activeRecord && <Alert>
         В истории есть счета по выбранным заказам.{' '}
@@ -919,18 +946,19 @@ export function InvoicesPage({
           onExported={() => setExportedDraft(visibleComparison)}
           confirmReplace={withConfirmation}
           currentDeficits={currentDeficits}
-          historyAction={!closed && <Button disabled={incomplete || pendingArchivedFiles || historyBusy || Boolean(action)}
+          historyAction={!closed && !historyReadOnly && <Button disabled={incomplete || pendingArchivedFiles || historyBusy || Boolean(action)}
             onClick={() => openCloseHistory(visibleComparison.rows)}>Завершить сверку</Button>}
         />
       )}
       </div>
-      {closing && <CloseInvoiceHistoryDialog groups={closing} previous={saved?.orders ?? []}
+      {closing && <CloseInvoiceHistoryDialog groups={closing.groups} previous={saved?.orders ?? []}
         initialName={(!detectedInn || detectedInn === initialParty?.inn ? initialParty?.name : undefined)
           ?? supplier ?? ''}
         initialInn={savedParty?.inn ?? detectedInn ?? initialParty?.inn ?? ''}
         innReadOnly={Boolean(savedParty || detectedInn)}
         unverifiedFileNames={unverifiedFiles.map(({ name }) => name)}
         confirmations={confirmations} noDocuments={!readyFiles.length} busy={historyBusy}
+        unavailable={activeClosing ? undefined : closingError}
         onClose={() => setClosing(null)} onSave={saveHistory} onConfirm={saveConfirmations} />}
       {confirmation && (
         <Dialog

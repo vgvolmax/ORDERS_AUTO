@@ -424,9 +424,11 @@ test('reads and edits one workspace catalog from different report documents usin
   expect((await readPayload<SharedSupplierCatalog>(north.api, 'catalog')).value?.suppliers).not.toContain('Запрещённый');
 });
 
-test('reopens an existing report with a legacy file hash and uses a content key for a changed report', async () => {
+test('finds an existing legacy report past a damaged archive and uses a content key for new reports', async () => {
   const base = memoryDocument('base');
   const legacy = memoryDocument('legacy');
+  const damaged = memoryDocument('damaged');
+  damaged.seed([{ collection: 'work', recordId: payloadHeaderId, values: { payload: 'повреждённый архив' } }]);
   base.state.team = true;
   const minMax = {
     skus: [{ code: '001', article: 'A', name: 'Товар', referencePrice: 1, reportedTotalStock: 0 }],
@@ -449,11 +451,13 @@ test('reopens an existing report with a legacy file hash and uses a content key 
       return { ...result, document: { ...result.document, workspaceBase: 'root' } };
     },
     async listSessions() {
-      return { items: [{ id: 'legacy', title: 'Прежний сеанс', updatedAt: 1 }], next: null };
+      return { items: [
+        { id: 'damaged', title: 'Повреждённый архив', updatedAt: 2 },
+        { id: 'legacy', title: 'Прежний сеанс', updatedAt: 1 },
+      ], next: null };
     },
     async readSession({ documentId, ...query }) {
-      expect(documentId).toBe('legacy');
-      return legacy.api.read(query);
+      return (documentId === 'damaged' ? damaged.api : legacy.api).read(query);
     },
     async openSession({ documentId }) {
       opened.push(documentId);

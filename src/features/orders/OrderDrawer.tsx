@@ -26,6 +26,7 @@ export function OrderDrawer({
   renderMovement,
   onReconcile,
   saving = false,
+  reconcileDisabled = saving,
   quantityRestriction,
   exportError = '',
   exportRecovery,
@@ -51,6 +52,7 @@ export function OrderDrawer({
   renderMovement?: ((line: OrderLine) => ReactNode) | undefined;
   onClose: () => void;
   onReconcile?: (() => void) | undefined;
+  reconcileDisabled?: boolean;
   onEdit: (
     skuCode: string,
     branch: string,
@@ -240,7 +242,7 @@ export function OrderDrawer({
           )}
           {onReconcile && (
             <span className="order-reconcile-control">
-              <Button className={reconcileIsPrimary ? '' : 'secondary'} disabled={saving}
+              <Button className={reconcileIsPrimary ? '' : 'secondary'} disabled={reconcileDisabled}
                 aria-describedby="order-reconcile-basis" onClick={onReconcile}>Сверить счёт</Button>
               <small className="muted" id="order-reconcile-basis">
                 {lastExport ? 'По последней выгрузке' : exported ? 'По составу сеанса' : 'По текущему составу'}

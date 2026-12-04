@@ -16,7 +16,7 @@ import { ordersNeedRecalculation } from '../domain/transferPosting';
 import { createInitialState } from '../app/initialState';
 import { createAutosaveLifecycle } from './autosaveLifecycle';
 import {
-  payloadHeaderId, readPayload, readUpdatedPayload, readSourcePayload, savePayload, seedPayload,
+  payloadHeaderId, PayloadCorruptionError, readPayload, readUpdatedPayload, readSourcePayload, savePayload, seedPayload,
   type PayloadSnapshot, type Collection, type WorkingDocumentBridge, type WorkingRecord, type WorkingSession,
   type WorkingDocumentStore, type DocSummary,
 } from './documentValue';
@@ -116,6 +116,7 @@ export interface InvoiceHistoryOverview {
     name: string;
     currentDocumentId: string;
     sessions: Map<string, string> | null;
+    unreadableSessions?: string[];
   };
 }
 
@@ -418,11 +419,18 @@ export class OrdersDocument {
       throw new Error('Обновите AppBox для проверки ранее сохранённых сеансов.');
     for (const { id } of items) {
       if (!this.reportKeys.has(id)) {
-        const { value } = await readPayload<Pick<WorkspacePayload, 'workspace'>>({
-          read: (query) => readSession.call(this.api, { ...query, documentId: id }),
-        }, 'work', ['workspace']);
-        const data = value?.workspace.data;
-        this.reportKeys.set(id, data?.minMax ? await minMaxReportKey(data.minMax, data.minMaxIssues ?? []) : null);
+        try {
+          const { value } = await readPayload<Pick<WorkspacePayload, 'workspace'>>({
+            read: (query) => readSession.call(this.api, { ...query, documentId: id }),
+          }, 'work', ['workspace']);
+          const data = value?.workspace?.data;
+          if (value && !data) throw new PayloadCorruptionError();
+          this.reportKeys.set(id, data?.minMax ? await minMaxReportKey(data.minMax, data.minMaxIssues ?? []) : null);
+        } catch (error) {
+          if (id === this.currentDocumentId || !(error instanceof PayloadCorruptionError)) throw error;
+          // Leave unreadable archives uncached. openOrCreate also checks the intake key.
+          continue;
+        }
       }
       if (this.reportKeys.get(id) === key) return id === this.currentDocumentId ? id : (await this.openSession(id)).documentId;
     }
@@ -470,6 +478,8 @@ export class OrdersDocument {
       return { document: head.document, records: cached.records };
     const snapshot = await readPayload<InvoiceHistoryRecord[]>({ read }, 'invoices');
     const records = snapshot.value ?? [];
+    if (!Array.isArray(records) || records.some(record => !record || typeof record.id !== 'string' ||
+      typeof record.sourceId !== 'string' || !Array.isArray(record.revisions))) throw new PayloadCorruptionError();
     this.invoiceSnapshots.set(snapshot.document.id, { revision: payloadRevision(snapshot.records), records });
     return { document: snapshot.document, records };
   }
@@ -485,6 +495,7 @@ export class OrdersDocument {
     if (!items || !readSession) return { records, currentRecords: records, workspace: { ...context, sessions: null } };
 
     const sessions = new Map(items.map(({ id, title }) => [id, title]));
+    const unreadableSessions: string[] = [];
     const copies = new Map<string, { record: InvoiceHistoryRecord; documentId: string }>();
     const collect = (documentId: string, invoices: InvoiceHistoryRecord[]) => {
       for (const record of invoices) {
@@ -495,21 +506,27 @@ export class OrdersDocument {
       }
     };
     collect(current.document.id, records);
+    const collectArchive = async (store: Pick<WorkingDocumentStore, 'read'>, title: string) => {
+      const snapshot = await this.invoiceSnapshot(store, signal).catch(() => {
+        signal?.throwIfAborted();
+        unreadableSessions.push(title);
+        return null;
+      });
+      if (snapshot) collect(snapshot.document.id, snapshot.records);
+    };
     const base = this.baseStore(current.document);
     if (base && current.document.workspaceBase !== 'root') {
-      const root = await this.invoiceSnapshot(base, signal);
-      collect(root.document.id, root.records);
+      await collectArchive(base, 'База пространства');
     }
-    for (const { id } of items) {
+    for (const { id, title } of items) {
       if (id === current.document.id) continue;
-      const snapshot = await this.invoiceSnapshot({
+      await collectArchive({
         read: (query) => readSession.call(this.api, { ...query, documentId: id }),
-      }, signal);
-      collect(id, snapshot.records);
+      }, title);
     }
     return {
       records: [...copies.values()].map(({ record }) => record), currentRecords: records,
-      workspace: { ...context, sessions },
+      workspace: { ...context, sessions, ...(unreadableSessions.length && { unreadableSessions }) },
     };
   }
 
