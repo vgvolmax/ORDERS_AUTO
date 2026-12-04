@@ -33,7 +33,7 @@ export function AcceptTransfersDialog({
 }) {
   return (
     <Dialog
-      title={kind === 'accept' ? 'Провести выбранные перемещения' : 'Отменить проведение перемещений'}
+      title={kind === 'accept' ? 'Принять выбранные перемещения' : 'Отменить принятие перемещений'}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -41,12 +41,12 @@ export function AcceptTransfersDialog({
         <>
           <Button className="secondary" onClick={onClose} disabled={busy}>Отмена</Button>
           <Button disabled={busy || blocked} onClick={onConfirm}>
-            {busy ? 'Сохранение…' : kind === 'accept' ? 'Провести перемещения' : 'Отменить проведение'}
+            {busy ? 'Сохранение…' : kind === 'accept' ? 'Принять перемещения' : 'Отменить принятие'}
           </Button>
         </>
       }
     >
-      <p>Строк к {kind === 'accept' ? 'проведению' : 'отмене'} · {count}</p>
+      <p>Строк к {kind === 'accept' ? 'принятию' : 'отмене'} · {count}</p>
       {scopeSummary && (
         <p className="acceptance-scope">
           Отправители · {scopeSummary.donor}<br />
@@ -60,7 +60,7 @@ export function AcceptTransfersDialog({
         </p>
       )}
       {hiddenLines > 0 && <Alert tone="warning">Строки, скрытые фильтрами, тоже входят в эту операцию · {hiddenLines}</Alert>}
-      <p>Общие перемещения обновятся после сохранения. Чтобы учесть изменения в закупке, пересчитайте заказы отдельно.</p>
+      <p>Изменения станут видны коллегам после сохранения. Чтобы обновить заказы, нажмите «Учесть принятые в заказах».</p>
       {error && <Alert tone="danger">{error}</Alert>}
     </Dialog>
   );

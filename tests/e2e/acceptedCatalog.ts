@@ -48,9 +48,9 @@ test('E2E-33 accepted documents freeze fields while restored working weeks use t
   const acceptA = async () => {
     await page.getByRole('button', { name: 'Открыть перемещение Донор А → Получатель', exact: true }).click();
     await drawer.getByRole('checkbox', { name: /Выбрать перемещение SKU1 Донор А/ }).click();
-    await drawer.getByRole('button', { name: 'Провести выбранные в перемещении (1)', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Провести выбранные перемещения', exact: true })
-      .getByRole('button', { name: 'Провести перемещения', exact: true }).click();
+    await drawer.getByRole('button', { name: 'Принять выбранные в перемещении (1)', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Принять выбранные перемещения', exact: true })
+      .getByRole('button', { name: 'Принять перемещения', exact: true }).click();
     await expect(drawer).toHaveCount(0);
   };
   await acceptA();
@@ -76,8 +76,8 @@ test('E2E-33 accepted documents freeze fields while restored working weeks use t
   await nav.getByRole('button', { name: 'Заказы', exact: true }).click();
   await expect(page.getByRole('button', { name: `Все заказы ${second}`, exact: true })).toContainText('3 500,00');
   await nav.getByRole('button', { name: 'Перемещения', exact: true }).click();
-  await page.getByRole('tab', { name: 'Проведённые', exact: true }).click();
-  const fixed = page.getByRole('dialog', { name: 'Проведено: Донор А → Получатель', exact: true });
+  await page.getByRole('tab', { name: 'Принятые', exact: true }).click();
+  const fixed = page.getByRole('dialog', { name: 'Принято: Донор А → Получатель', exact: true });
   const openFixed = () => page.getByRole('button', { name: 'Состав Донор А → Получатель', exact: true }).click();
   await openFixed();
   await expect(fixed).toContainText('Ед. изм.: шт');
@@ -101,15 +101,15 @@ test('E2E-33 accepted documents freeze fields while restored working weeks use t
   await page.reload();
   await openFixed();
   await expect(fixed).toContainText('Ед. изм.: шт');
-  await fixed.getByRole('button', { name: 'Отменить проведение SKU1 Донор А → Получатель', exact: true }).click();
-  const revoke = page.getByRole('dialog', { name: 'Отменить проведение перемещений', exact: true });
-  await revoke.getByRole('button', { name: 'Отменить проведение', exact: true }).click();
+  await fixed.getByRole('button', { name: 'Отменить принятие SKU1 Донор А → Получатель', exact: true }).click();
+  const revoke = page.getByRole('dialog', { name: 'Отменить принятие перемещений', exact: true });
+  await revoke.getByRole('button', { name: 'Отменить принятие', exact: true }).click();
   await expect(revoke).toHaveCount(0);
   await fixed.getByRole('button', { name: 'Закрыть', exact: true }).click();
   await expect(fixed).toHaveCount(0);
   await page.getByRole('button', { name: 'Рассчитать перемещения', exact: true }).click();
   await acceptA();
-  await page.getByRole('tab', { name: 'Проведённые', exact: true }).click();
+  await page.getByRole('tab', { name: 'Принятые', exact: true }).click();
   await openFixed();
   await expect(fixed).toContainText('Ед. изм.: упак');
   await page.screenshot({ path: testInfo.outputPath('33-reaccepted-current.png') });

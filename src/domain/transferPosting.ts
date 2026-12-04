@@ -1,6 +1,6 @@
 import { WorkspaceConflictError, type RebalanceWorkspace } from './workspace';
 
-export const postingMessage = 'Идёт проведение перемещений. Просмотр доступен, изменения можно сохранить после проведения.';
+export const postingMessage = 'Сохраняются перемещения. Просмотр доступен, изменения можно внести после сохранения.';
 export const recalculateMessage = 'Есть новые перемещения. Сначала пересчитайте заказы.';
 
 export function ordersNeedRecalculation(rebalance: RebalanceWorkspace): boolean {
@@ -20,7 +20,7 @@ export function activeTransferPosting(rebalance: RebalanceWorkspace) {
 export function assertTransferPostingAvailable(rebalance: RebalanceWorkspace, token?: string) {
   const posting = activeTransferPosting(rebalance);
   if (token && posting?.token !== token)
-    throw new WorkspaceConflictError('Время проведения истекло. Проверьте перемещения и повторите попытку.');
+    throw new WorkspaceConflictError('Время сохранения истекло. Проверьте перемещения и повторите попытку.');
   if (posting && posting.token !== token)
     throw new WorkspaceConflictError(postingMessage);
 }

@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { render } from '@testing-library/react';
-import { StoreContext } from '../../src/app/appStore';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { StoreContext, type Store } from '../../src/app/appStore';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import * as rebalancing from '../../src/domain/rebalancing';
 import { DemandPage } from '../../src/features/demand/DemandPage';
 import { SuppliersPage } from '../../src/features/suppliers/SuppliersPage';
 import { OrdersPage } from '../../src/features/orders/OrdersPage';
+import { RebalancingPage } from '../../src/features/rebalancing/RebalancingPage';
+import { derive } from '../../src/app/selectors';
 import {
   createProposal,
   prepareAcceptedChange,
@@ -135,7 +137,7 @@ it('shows posted time and gates review and export until one explicit recalculati
   expect(screen.getByRole('switch', { name: 'Заказ проверен' })).toBeDisabled();
   fireEvent.keyDown(document, { key: 'Escape' });
   fireEvent.click(within(status).getByRole('button', { name: 'Пересчитать заказы' }));
-  expect(status).toHaveTextContent('Все проведённые перемещения учтены');
+  expect(status).toHaveTextContent('Все изменения перемещений учтены');
   expect(status.querySelectorAll('time')).toHaveLength(2);
   expect(within(status).queryByRole('button', { name: 'Пересчитать заказы' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /ZIP по всей сети/ })).toBeEnabled();
@@ -147,7 +149,83 @@ it('displays the latest known posting from a legacy ledger without inventing a r
   state.rebalance = { ...state.rebalance, postedAt: undefined, ordersApplied: undefined };
   renderWithStore(<OrdersPage />, state);
   const status = screen.getByLabelText('Перемещения в заказах');
-  expect(status).toHaveTextContent('Последнее известное проведение');
+  expect(status).toHaveTextContent('Последнее известное принятие');
   expect(status.querySelector('time')).toHaveAttribute('datetime', acceptedAt);
   expect(status).toHaveTextContent('Последний пересчёт заказов · —');
+});
+
+function pendingAcceptance() {
+  const initial = rebalanceAppState();
+  initial.rebalance.proposal = createProposal(initial);
+  return {
+    ...initial,
+    ...prepareAcceptedChange(initial, {
+      kind: 'accept',
+      ids: [initial.rebalance.proposal.transfers[0]!.sourceLineId],
+      expectedRevision: 0,
+    }).patch,
+  };
+}
+
+it('allows retrying recalculation from Movements after a failed save', async () => {
+  const state = pendingAcceptance();
+  const commit = vi.fn<NonNullable<Store['commit']>>().mockRejectedValueOnce(new Error('offline'));
+  function Harness() {
+    const [current, update] = useState(state);
+    commit.mockImplementation(async (patch) => {
+      update((before) => ({ ...before, ...(typeof patch === 'function' ? patch(before) : patch) }));
+    });
+    const qty = derive(current).projection.orders[0]!.lines[0]!.orderQty;
+    return <StoreContext.Provider value={{ state: current, set: () => undefined, commit }}>
+      <RebalancingPage />
+      <output aria-label="Количество к заказу">{qty}</output>
+    </StoreContext.Provider>;
+  }
+  render(<Harness />);
+  const status = screen.getByRole('region', { name: 'Перемещения в заказах' });
+  const apply = within(status).getByRole('button', { name: 'Учесть принятые в заказах' });
+  const quantity = screen.getByLabelText('Количество к заказу');
+  expect(quantity).toHaveTextContent('50');
+  fireEvent.click(apply);
+  expect(await within(status).findByRole('alert')).toHaveTextContent('Сохранён предыдущий расчёт');
+  expect(quantity).toHaveTextContent('50');
+  expect(apply).toBeEnabled();
+  fireEvent.click(apply);
+  await waitFor(() => expect(quantity).toHaveTextContent('35'));
+  expect(status).toHaveTextContent('Все изменения перемещений учтены');
+  expect(within(status).queryByRole('button', { name: 'Учесть принятые в заказах' })).not.toBeInTheDocument();
+});
+
+it('shows the pending status to viewers and disables recalculation during a posting', () => {
+  const state = pendingAcceptance();
+  const shared: NonNullable<Store['shared']> = {
+    editable: true,
+    sessionEditable: false,
+    team: 'Закупки',
+    catalogReadOnly: true,
+    catalogRevision: null,
+    sourceConnected: false,
+    sourceUnavailable: false,
+    setDraft: vi.fn(),
+    changeCatalog: vi.fn(),
+  };
+  const page = (store: Store) => <StoreContext.Provider value={store}>
+    <RebalancingPage />
+  </StoreContext.Provider>;
+  const store = { state, set: vi.fn() };
+  const { rerender } = render(page({ ...store, shared }));
+  const status = screen.getByRole('region', { name: 'Перемещения в заказах' });
+  const name = 'Учесть принятые в заказах';
+  expect(status).toHaveTextContent('Изменения перемещений ещё не учтены в заказах');
+  expect(within(status).queryByRole('button', { name })).not.toBeInTheDocument();
+
+  rerender(page({
+    ...store,
+    state: { ...state, rebalance: {
+      ...state.rebalance,
+      transferPosting: { token: 'peer', expiresAt: Date.now() + 60_000 },
+    } },
+    shared: { ...shared, sessionEditable: true },
+  }));
+  expect(within(status).getByRole('button', { name })).toBeDisabled();
 });

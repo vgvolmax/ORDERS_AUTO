@@ -45,6 +45,7 @@ import {
   summarizeTransferDocuments,
 } from './transferDocuments';
 import { fmtQty, money } from '../demand/DemandPage';
+import { OrderRecalculationButton } from '../orders/OrderRecalculationButton';
 import { SkippedRebalanceList } from './SkippedRebalanceList';
 import {
   buildFullCoverageSummary,
@@ -317,7 +318,7 @@ export function RebalancingPage() {
             )))
       )
         throw new Error(
-          'Выбор не сохранён. Отметьте позиции повторно и попробуйте провести их ещё раз.',
+          'Выбор не сохранён. Отметьте позиции повторно и попробуйте принять их ещё раз.',
         );
       setConfirmation({
         kind,
@@ -419,7 +420,7 @@ export function RebalancingPage() {
         const { patch } = prepareAcceptedChange(s, confirmation);
         return {
           ...patch,
-          toast: confirmation.kind === 'accept' ? 'Перемещения проведены.' : 'Проведение отменено.',
+          toast: confirmation.kind === 'accept' ? 'Перемещения приняты.' : 'Принятие отменено.',
         };
       };
       if (store.postTransfers) await store.postTransfers(confirmation.workspaceRevision, post);
@@ -602,7 +603,7 @@ export function RebalancingPage() {
                 routes: 'Маршруты',
                 conditions: 'Условия',
                 results: 'Результаты',
-                accepted: 'Проведённые',
+                accepted: 'Принятые',
               }[tab]
             }
           </button>
@@ -613,7 +614,7 @@ export function RebalancingPage() {
           <p className="eyebrow">Внутренние перемещения</p>
           <h1>Перемещения</h1>
           <p>
-            Отметьте и проведите нужные строки. Затем пересчитайте заказы на вкладке «Заказы».
+            Примите нужные строки. Когда закончите, учтите принятые перемещения в заказах.
           </p>
         </div>
         <div className="rebalance-header-actions">
@@ -676,7 +677,7 @@ export function RebalancingPage() {
           note={`${coverage.skipped.skuCount} SKU · остаток после предложений`}
         />
         <MetricCard
-          label="Проведено на сумму"
+          label="Принято на сумму"
           icon="check"
           tone="success"
           value={
@@ -688,14 +689,27 @@ export function RebalancingPage() {
         />
       </div>
       {error && !confirmation && <Alert tone="danger">{error}</Alert>}
-      {pendingOrders && <Alert>
-        Есть новые перемещения для заказов.{' '}
-        <button className="link" onClick={() => set({ page: 'orders' })}>К заказам</button>
-      </Alert>}
+      {(pendingOrders || r.ordersApplied?.at) && (
+        <section
+          className={`order-transfer-status${pendingOrders ? ' has-updates' : ''}`}
+          aria-label="Перемещения в заказах"
+        >
+          <strong role="status">{pendingOrders
+            ? 'Изменения перемещений ещё не учтены в заказах'
+            : 'Все изменения перемещений учтены'}</strong>
+          {pendingOrders && (
+            <OrderRecalculationButton
+              key={state.workspaceId}
+              label="Учесть принятые в заказах"
+              disabled={busy || Boolean(confirmation)}
+            />
+          )}
+        </section>
+      )}
       {stale && (
         <Alert tone="warning">
           Предложения устарели после изменения условий. Выполните новый расчёт.
-          Проведённые перемещения сохраняются.
+          Принятые перемещения сохраняются.
         </Alert>
       )}
       {searchConditionsChanged && tab === 'results' && (

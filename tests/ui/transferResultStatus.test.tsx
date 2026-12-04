@@ -89,7 +89,7 @@ it('opens exact-code directions outside the search and restores focus on Escape'
   expect(popup).toHaveTextContent('Донор А → Получатель');
   expect(popup).toHaveTextContent('Текущее направление');
   expect(popup).toHaveTextContent('15 шт');
-  expect(popup).toHaveTextContent('Проведено');
+  expect(popup).toHaveTextContent('Принято');
   expect(popup).toHaveTextContent('Донор Б → Получатель');
   expect(popup).toHaveTextContent('35 шт');
   expect(popup).toHaveTextContent('Предложено');
@@ -177,5 +177,5 @@ it('lets a viewer download the posted rows from results while keeping business c
   expect(props.onExport).toHaveBeenCalledOnce();
   expect(workbook).toHaveBeenCalledOnce();
   expect(drawer.getByRole('button', { name: 'Отклонить' })).toBeDisabled();
-  expect(drawer.queryByRole('button', { name: /Отменить проведение/ })).toBeNull();
+  expect(drawer.queryByRole('button', { name: /Отменить принятие/ })).toBeNull();
 });

@@ -46,17 +46,17 @@ it('shows the selected route, SKU count and amount in the acceptance confirmatio
   );
   fireEvent.click(
     within(drawer).getByRole('button', {
-      name: /Провести выбранные в перемещении/,
+      name: /Принять выбранные в перемещении/,
     }),
   );
   const dialog = screen.getByRole('dialog', {
-    name: 'Провести выбранные перемещения',
+    name: 'Принять выбранные перемещения',
   });
   expect(dialog).toHaveTextContent('Отправители · Донор А');
   expect(dialog).toHaveTextContent('Получатели · Получатель');
   expect(dialog).toHaveTextContent('SKU · 1');
   expect(dialog).toHaveTextContent('Сумма по справочным ценам MIN/MAX');
-  expect(dialog).toHaveTextContent('пересчитайте заказы отдельно');
+  expect(dialog).toHaveTextContent('Учесть принятые в заказах');
 });
 it('summarizes multiple selected donors and keeps missing prices unknown', () => {
   const initial = () => {
@@ -70,10 +70,10 @@ it('summarizes multiple selected donors and keeps missing prices unknown', () =>
     screen.getByRole('checkbox', { name: 'Выбрать видимые предложения' }),
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'Провести выбранные (2)' }),
+    screen.getByRole('button', { name: 'Принять выбранные (2)' }),
   );
   const dialog = screen.getByRole('dialog', {
-    name: 'Провести выбранные перемещения',
+    name: 'Принять выбранные перемещения',
   });
   expect(dialog).toHaveTextContent('Отправители · Донор А, Донор Б');
   expect(dialog).toHaveTextContent('Получатели · Получатель');
@@ -94,8 +94,8 @@ it('makes selection hidden by result filters explicit before a global acceptance
     { target: { value: 'Донор А' } },
   );
   expect(screen.getByText('По фильтру: 1 · Скрыто фильтрами: 1')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Провести выбранные по фильтру (1)' })).toBeEnabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Провести все выбранные (2, скрыто 1)' }));
+  expect(screen.getByRole('button', { name: 'Принять выбранные по фильтру (1)' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Принять все выбранные (2, скрыто 1)' }));
   expect(screen.getByRole('dialog')).toHaveTextContent('Строки, скрытые фильтрами, тоже входят в эту операцию · 1');
 });
 it('selection is independent; accept subset, cancel dialog, accept rest, recalculate and revoke', async () => {
@@ -116,23 +116,23 @@ it('selection is independent; accept subset, cancel dialog, accept rest, recalcu
   const accept = () =>
     fireEvent.click(
       within(drawer).getByRole('button', {
-        name: /Провести выбранные в перемещении/,
+        name: /Принять выбранные в перемещении/,
       }),
     );
   accept();
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
+      screen.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
     ).getByRole('button', { name: 'Отмена' }),
   );
   expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50');
   accept();
   let dialog = screen.getByRole('dialog', {
-    name: 'Провести выбранные перемещения',
+    name: 'Принять выбранные перемещения',
   });
-  expect(dialog).toHaveTextContent('Строк к проведению · 1');
+  expect(dialog).toHaveTextContent('Строк к принятию · 1');
   fireEvent.click(
-    within(dialog).getByRole('button', { name: 'Провести перемещения' }),
+    within(dialog).getByRole('button', { name: 'Принять перемещения' }),
   );
   await waitFor(() =>
     expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50'),
@@ -144,10 +144,10 @@ it('selection is independent; accept subset, cancel dialog, accept rest, recalcu
   );
   accept();
   dialog = screen.getByRole('dialog', {
-    name: 'Провести выбранные перемещения',
+    name: 'Принять выбранные перемещения',
   });
   fireEvent.click(
-    within(dialog).getByRole('button', { name: 'Провести перемещения' }),
+    within(dialog).getByRole('button', { name: 'Принять перемещения' }),
   );
   await waitFor(() =>
     expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50'),
@@ -162,14 +162,14 @@ it('selection is independent; accept subset, cancel dialog, accept rest, recalcu
     ).toBeEnabled(),
   );
   drawer = open('Донор А');
-  expect(within(drawer).getByText('Проведено')).toBeVisible();
+  expect(within(drawer).getByText('Принято')).toBeVisible();
   fireEvent.click(
-    within(drawer).getByRole('button', { name: /Отменить проведение/ }),
+    within(drawer).getByRole('button', { name: /Отменить принятие/ }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
-    ).getByRole('button', { name: 'Отменить проведение' }),
+      screen.getByRole('dialog', { name: 'Отменить принятие перемещений' }),
+    ).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() =>
     expect(screen.getByLabelText('Текущая закупка')).toHaveTextContent('50'),
@@ -187,7 +187,7 @@ it('summarizes a bulk posting without rendering a purchase preview and disables 
     onClose: () => undefined,
   };
   const { rerender } = render(<AcceptTransfersDialog {...props} />);
-  expect(screen.getByRole('dialog')).toHaveTextContent('Строк к проведению · 500');
+  expect(screen.getByRole('dialog')).toHaveTextContent('Строк к принятию · 500');
   expect(screen.queryAllByRole('row')).toHaveLength(0);
   rerender(<AcceptTransfersDialog {...props} busy />);
   expect(screen.getByRole('button', { name: 'Сохранение…' })).toBeDisabled();

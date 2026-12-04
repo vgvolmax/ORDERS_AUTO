@@ -147,12 +147,12 @@ it('keeps accepted purchasing and revoke available after disabling its donor and
   );
   const drawer = screen.getByRole('dialog', { name: 'Состав перемещения' });
   fireEvent.click(
-    within(drawer).getByRole('button', { name: /Отменить проведение SKU1/ }),
+    within(drawer).getByRole('button', { name: /Отменить принятие SKU1/ }),
   );
   fireEvent.click(
     within(
-      screen.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
-    ).getByRole('button', { name: 'Отменить проведение' }),
+      screen.getByRole('dialog', { name: 'Отменить принятие перемещений' }),
+    ).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() => expect(current.rebalance.accepted).toHaveLength(0));
   expect(
