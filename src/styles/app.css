@@ -298,11 +298,20 @@ details summary { cursor: pointer; }
 .modal-surface { background: var(--surface); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 12px 40px #0003; width: min(720px, 100%); max-height: calc(100dvh - var(--feedback-height) - 32px); display: flex; flex-direction: column; padding: 20px; }
 .modal-wide { width: min(1040px, 100%); }
 .acceptance-scope { padding: 10px 12px; background: #f7f9fc; border: 1px solid var(--line); border-radius: 6px; }
-.purchase-change-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 24px; padding: 10px 0; }
-.purchase-change-summary > span { font-size: 12px; color: var(--muted); }
-.purchase-change-summary dl { display: flex; gap: 28px; margin: 0; }
-.purchase-change-summary dt { font-size: 12px; color: var(--muted); }
-.purchase-change-summary dd { margin: 2px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.order-transfer-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.order-transfer-status.has-updates { border-color: var(--warning); }
+.order-transfer-status small { display: block; margin-top: 4px; }
+.order-transfer-dates { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 4px; color: var(--muted); }
 .modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .modal-body { overflow: auto; min-height: 0; overflow-wrap: anywhere; }
 .modal-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 12px; }

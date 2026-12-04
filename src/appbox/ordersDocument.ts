@@ -7,23 +7,106 @@ import type { InvoiceHistoryRecord } from '../domain/invoiceHistory';
 import type { SupplierCatalog } from '../domain/supplierCatalog';
 import { minMaxReportKey } from '../domain/minMaxReportKey';
 import type {
-  StoredWorkspace, WorkspaceFile, WorkspaceView,
+  StoredWorkspace, WorkspaceData, RebalanceWorkspace, WorkspaceFile, WorkspaceView,
 } from '../domain/workspace';
 import { applyWorkspaceView, workspaceView, WorkspaceConflictError } from '../domain/workspace';
+import { stateFromWorkspace } from '../app/workspaceSession';
+import { prepareOrderRecalculation } from '../app/rebalanceActions';
+import { ordersNeedRecalculation } from '../domain/transferPosting';
 import { createInitialState } from '../app/initialState';
 import { createAutosaveLifecycle } from './autosaveLifecycle';
 import {
-  payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
+  payloadHeaderId, readPayload, readUpdatedPayload, readSourcePayload, savePayload, seedPayload,
   type PayloadSnapshot, type Collection, type WorkingDocumentBridge, type WorkingRecord, type WorkingSession,
   type WorkingDocumentStore, type DocSummary,
 } from './documentValue';
 
 type EncodedFile = Omit<WorkspaceFile, 'bytes'> & { base64: string };
+type OrderDecisions = Pick<WorkspaceData, 'edits' | 'reviewedOrderIds' | 'exportedOrderIds'>;
+type TransferWorkflow = Pick<RebalanceWorkspace, 'postedAt' | 'ordersApplied' | 'transferPosting'> & {
+  pendingDecisions?: OrderDecisions;
+  // Indices refer to the accepted ledger published by the same header.
+  appliedRows?: (number | RebalanceWorkspace['accepted'][number])[];
+};
 interface WorkspacePayload {
-  workspace: StoredWorkspace;
+  transferWorkflow?: TransferWorkflow;
+  workspace: StoredWorkspace | WorkspaceReport;
+  transferPlan?: Omit<RebalanceWorkspace, 'selectedLineIds' | 'rejectedLineIds' | 'accepted' | 'acceptedRevision' |
+    'postedAt' | 'ordersApplied' | 'transferPosting'>;
+  transferSelection?: Pick<RebalanceWorkspace, 'selectedLineIds' | 'rejectedLineIds'>;
+  postedTransfers?: Pick<RebalanceWorkspace, 'accepted' | 'acceptedRevision' | 'postedAt' | 'ordersApplied'>;
+  workRevision?: Pick<StoredWorkspace, 'revision' | 'updatedAt'> & Pick<RebalanceWorkspace, 'transferPosting'>;
   files: EncodedFile[];
   catalog: SupplierCatalog | null;
   catalogSource: string | null;
+}
+
+type WorkspaceReport = Omit<StoredWorkspace, 'schemaVersion' | 'data' | 'revision' | 'updatedAt'> & {
+  schemaVersion: 2;
+  data: Omit<WorkspaceData, 'rebalance'>;
+};
+
+function storedWorkspace(value: StoredWorkspace): Pick<WorkspacePayload, 'workspace' | 'transferWorkflow'> {
+  const clean = localViewFree(value);
+  const { postedAt, ordersApplied, transferPosting, ...ledger } = clean.data.rebalance;
+  if (!postedAt && !ordersApplied && !transferPosting) return { workspace: clean };
+  const workflow: TransferWorkflow = { postedAt, ordersApplied, transferPosting };
+  if (ordersApplied?.transfers) {
+    const { transfers, ...applied } = ordersApplied;
+    const positions = new Map(ledger.accepted.map((row, i) => [row.transferId, i]));
+    workflow.ordersApplied = applied;
+    workflow.appliedRows = transfers.map(row => {
+      const i = positions.get(row.transferId);
+      if (i === undefined) return row;
+      const posted = ledger.accepted[i];
+      return posted === row || JSON.stringify(posted) === JSON.stringify(row) ? i : row;
+    });
+  }
+  const data = { ...clean.data, rebalance: ledger };
+  // Older builds apply posted transfers immediately. Only when saved manual
+  // quantities or approvals exist do they need a reconciled copy of those fields.
+  // Keep the new client's decisions alongside it until the explicit recalculation.
+  if (ordersNeedRecalculation(clean.data.rebalance) &&
+      (data.edits.length || data.reviewedOrderIds.length || data.exportedOrderIds.length)) {
+    const { edits, reviewedOrderIds, exportedOrderIds } = data;
+    const { patch } = prepareOrderRecalculation(stateFromWorkspace(clean));
+    if (patch.edits && patch.reviewedOrderIds && patch.exportedOrderIds &&
+        (patch.edits.length !== edits.length || patch.reviewedOrderIds.length !== reviewedOrderIds.length ||
+          patch.exportedOrderIds.length !== exportedOrderIds.length)) {
+      workflow.pendingDecisions = { edits, reviewedOrderIds, exportedOrderIds };
+      Object.assign(data, { edits: patch.edits, reviewedOrderIds: patch.reviewedOrderIds,
+        exportedOrderIds: patch.exportedOrderIds });
+    }
+  }
+  return { workspace: { ...clean, data }, transferWorkflow: workflow };
+}
+
+function joinWorkspace(value: WorkspacePayload): StoredWorkspace {
+  const { workspace, transferPlan, transferSelection, postedTransfers, workRevision } = value;
+  if (workspace?.schemaVersion === 1) {
+    if (!value.transferWorkflow) return workspace;
+    const { pendingDecisions, appliedRows, ...workflow } = value.transferWorkflow;
+    if (appliedRows) {
+      if (!workflow.ordersApplied) throw new Error('В сеансе отсутствует ревизия расчёта заказов.');
+      const transfers = appliedRows.map(ref => {
+        if (typeof ref !== 'number') return ref;
+        const row = workspace.data.rebalance.accepted[ref];
+        if (!row) throw new Error('Не удалось прочитать применённое перемещение.');
+        return row;
+      });
+      workflow.ordersApplied = { ...workflow.ordersApplied, transfers };
+    }
+    return { ...workspace, data: { ...workspace.data, ...pendingDecisions,
+      rebalance: { ...workspace.data.rebalance, ...workflow } } };
+  }
+  // Accept sessions saved by the earlier PR build, then publish the compatible layout on write.
+  if (workspace?.schemaVersion !== 2 || !transferPlan || !transferSelection || !postedTransfers || !workRevision)
+    throw new Error('Не удалось прочитать сеанс закупки в AppBox.');
+  const { transferPosting, ...version } = workRevision;
+  return {
+    ...workspace, ...version, schemaVersion: 1,
+    data: { ...workspace.data, rebalance: { ...transferPlan, ...transferSelection, ...postedTransfers, transferPosting } },
+  };
 }
 
 export interface InvoiceHistoryOverview {
@@ -76,6 +159,7 @@ export class OrdersDocument {
   readonly saves = createAutosaveLifecycle();
   private view: WorkspaceView | undefined;
   private savedHeader: number | null = null;
+  private lastWorkRead: PayloadSnapshot<WorkspacePayload> | null = null;
   private source: { id: string; revision: number } | null = null;
   private ownedCatalog = false;
   private personalCatalog = false;
@@ -101,18 +185,20 @@ export class OrdersDocument {
   }
 
   async load() {
-    const snapshot = await readPayload<WorkspacePayload>(this.api, 'work');
+    const snapshot = this.lastWorkRead
+      ? await readUpdatedPayload(this.api, 'work', this.lastWorkRead)
+      : await readPayload<WorkspacePayload>(this.api, 'work');
+    this.lastWorkRead = snapshot;
     const value = snapshot.value;
-    if (value && (value.workspace?.schemaVersion !== 1 ||
-        !value.workspace.data || !Number.isSafeInteger(value.workspace.revision) ||
-        !Array.isArray(value.files)))
+    const stored = value && joinWorkspace(value);
+    if (value && (!stored?.data || !Number.isSafeInteger(stored.revision) || !Array.isArray(value.files)))
       throw new Error('Не удалось прочитать сеанс закупки в AppBox.');
-    const workspace = value ? {
-      ...value.workspace,
+    const workspace = stored ? {
+      ...stored,
       workspaceId: snapshot.document.id,
-      data: this.view ? applyWorkspaceView(value.workspace.data, this.view) : value.workspace.data,
+      data: this.view ? applyWorkspaceView(stored.data, this.view) : { ...stored.data },
     } : null;
-    return { ...snapshot, workspace };
+    return Object.assign(snapshot, { workspace });
   }
 
   private baseStore(document: DocSummary): WorkingDocumentStore | null {
@@ -290,7 +376,7 @@ export class OrdersDocument {
     for (const file of files) outgoing.set(file.fileId, encodeFile(file));
     try {
       this.savedHeader = await this.publishPayload('work', snapshot, {
-        workspace: localViewFree(workspace),
+        ...storedWorkspace(workspace),
         files: [...outgoing.values()],
         catalog: this.workspaceCatalog || this.ownedCatalog ? null : catalog ?? snapshot.value?.catalog ?? null,
         catalogSource: this.source?.id ?? null,

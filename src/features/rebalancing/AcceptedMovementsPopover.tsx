@@ -1,3 +1,4 @@
+import { appliedTransfers } from '../../domain/transferPosting';
 import { productColumns } from '../../components/productColumns';
 import type { Sku } from '../../domain/types';
 import { useState } from 'react';
@@ -40,7 +41,7 @@ export function AcceptedMovementsPopover({
       }
     >
       <p>
-        Потребность рассчитана с учётом только принятых перемещений:{' '}
+        Перемещений учтено в расчёте ·{' '}
         {summary.transferCount}.
       </p>
       {summary.totalsByUnit.map((t, i) => (
@@ -113,12 +114,13 @@ export function MovementIndicator({
   const { state, set } = useStore(),
     d = useDerivedState(state),
     [open, setOpen] = useState(false);
-  if (!state.rebalance.accepted.length) return null;
+  const transfers = appliedTransfers(state.rebalance);
+  if (!transfers.length) return null;
   const summary =
     open || transferCount === undefined
       ? buildMovementSummary({
           purchaseDemand: d.purchaseDemand,
-          acceptedTransfers: state.rebalance.accepted,
+          acceptedTransfers: transfers,
           registry: state.rebalance.registry,
           policies: d.quantityPolicies,
           scope,
@@ -134,7 +136,7 @@ export function MovementIndicator({
         aria-label={`Учтённые перемещения ${scope.skuCode ?? ''} ${
           scope.branch ?? ''
         }`.trim()}
-        title={`Потребность с учётом принятых перемещений: ${count}`}
+        title={`Перемещений учтено в потребности · ${count}`}
         onClick={() => setOpen(true)}
       >
         <span className="movement-indicator-label">Перемещения</span>

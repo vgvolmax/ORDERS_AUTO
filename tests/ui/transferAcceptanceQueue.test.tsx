@@ -82,14 +82,14 @@ it.each([false, true])(
     );
     await waitFor(() => expect(saves).toBe(1));
     const accept = within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
     });
     expect(accept).toBeEnabled();
     expect(session.getState().rebalance.accepted).toEqual([]);
     expect(session.getState().rebalance.rejectedLineIds).toEqual([]);
     fireEvent.click(accept);
     expect(
-      screen.queryByRole('dialog', { name: 'Принять выбранные перемещения' }),
+      screen.queryByRole('dialog', { name: 'Провести выбранные перемещения' }),
     ).not.toBeInTheDocument();
     await act(async () => release());
     if (failSelection) {
@@ -98,14 +98,14 @@ it.each([false, true])(
       );
       expect(session.getState().rebalance.accepted).toEqual([]);
       expect(
-        screen.queryByRole('dialog', { name: 'Принять выбранные перемещения' }),
+        screen.queryByRole('dialog', { name: 'Провести выбранные перемещения' }),
       ).not.toBeInTheDocument();
     } else {
       const dialog = await screen.findByRole('dialog', {
-        name: 'Принять выбранные перемещения',
+        name: 'Провести выбранные перемещения',
       });
       fireEvent.click(
-        within(dialog).getByRole('button', { name: 'Принять перемещения' }),
+        within(dialog).getByRole('button', { name: 'Провести перемещения' }),
       );
       await waitFor(() =>
         expect(session.getState().rebalance.accepted).toHaveLength(1),
@@ -114,7 +114,7 @@ it.each([false, true])(
         derive(session.getState()).purchaseDemand.find(
           (line) => line.branch === 'Получатель',
         )!.purchaseQty,
-      ).toBe(35);
+      ).toBe(50);
       expect(session.getState().rebalance.rejectedLineIds).toEqual([]);
       expect(screen.queryByText(/Решения изменились/)).not.toBeInTheDocument();
     }

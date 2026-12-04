@@ -2,16 +2,15 @@ import { expect, it } from 'vitest';
 import { buildMovementSummary } from '../../src/domain/rebalancing/movementSummary';
 import {
   createProposal,
-  prepareAcceptedChange,
 } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
-import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
 it('summarizes only accepted transfers, deduplicates aggregate scope and keeps manual order separate', () => {
   let state = rebalanceAppState();
   state.rebalance.proposal = createProposal(state);
   state = {
     ...state,
-    ...prepareAcceptedChange(state, {
+    ...appliedPosting(state, {
       kind: 'accept',
       ids: [state.rebalance.proposal.transfers[0]!.sourceLineId],
       expectedRevision: 0,

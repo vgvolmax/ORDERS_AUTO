@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest';
-import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
+import { createProposal, prepareAcceptedChange, prepareOrderRecalculation } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
 import type { AppState } from '../../src/app/appStore';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 
-it('reduces purchasing only after accepting a partial movement and restores it on revoke', () => {
+it('reduces purchasing only after applying posted movements, including revocations', () => {
   const state = rebalanceAppState();
   state.minMax!.branchStocks[0]!.stock = 75; // 15 above Max
   state.minMax!.branchStocks[1]!.stock = 60; // no other donor surplus
@@ -37,16 +37,22 @@ it('reduces purchasing only after accepting a partial movement and restores it o
       expectedRevision: 0,
     }).patch,
   };
-  expect(need(accepted)).toBe(35);
-  expect(ordered(accepted)).toBe(35);
+  expect(need(accepted)).toBe(50);
+  expect(ordered(accepted)).toBe(50);
+  const applied = { ...accepted, ...prepareOrderRecalculation(accepted).patch };
+  expect(need(applied)).toBe(35);
+  expect(ordered(applied)).toBe(35);
   const revoked = {
-    ...accepted,
-    ...prepareAcceptedChange(accepted, {
+    ...applied,
+    ...prepareAcceptedChange(applied, {
       kind: 'revoke',
       ids: accepted.rebalance.accepted.map((t) => t.transferId),
       expectedRevision: 1,
     }).patch,
   };
-  expect(need(revoked)).toBe(50);
-  expect(ordered(revoked)).toBe(50);
+  expect(need(revoked)).toBe(35);
+  expect(ordered(revoked)).toBe(35);
+  const reapplied = { ...revoked, ...prepareOrderRecalculation(revoked).patch };
+  expect(need(reapplied)).toBe(50);
+  expect(ordered(reapplied)).toBe(50);
 });

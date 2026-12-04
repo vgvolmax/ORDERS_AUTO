@@ -22,6 +22,9 @@ import { attachSupplierCatalog, prepareCatalogState } from './catalogSession';
 import { createSupplierCatalog, type SupplierCatalog } from '../domain/supplierCatalog';
 import { snapshotSupplierContext } from '../domain/supplierContext';
 import { freezeAcceptedDocuments } from './acceptedDocumentContext';
+import { activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation } from '../domain/transferPosting';
+
+const POSTING_TIMEOUT_MS = 120_000;
 export function workspaceFromState(state: AppState): StoredWorkspace {
   const {
     minMax,
@@ -81,9 +84,10 @@ export function stateFromWorkspace(w: StoredWorkspace): AppState {
   });
 }
 function sameRebalanceData(previous: AppState, next: AppState): boolean {
-  return Object.entries(next.rebalance).every(([key, value]) =>
+  const keys = new Set([...Object.keys(previous.rebalance), ...Object.keys(next.rebalance)]);
+  return [...keys].every((key) =>
     rebalanceViewKeys.some((viewKey) => viewKey === key) ||
-    previous.rebalance[key as keyof AppState['rebalance']] === value,
+    previous.rebalance[key as keyof AppState['rebalance']] === next.rebalance[key as keyof AppState['rebalance']],
   );
 }
 
@@ -126,9 +130,13 @@ export function createWorkspaceSession({
       storageError: state.storageError ?? null,
     };
   }
-  async function persist(patch: StatePatch, previous: AppState): Promise<void> {
+  async function persist(patch: StatePatch, previous: AppState, postingToken?: string): Promise<void> {
     const update = typeof patch === 'function' ? patch(previous) : patch;
     if (!Object.keys(update).length) return;
+    const viewOnly = Object.keys(update).every((key) =>
+      key === 'page' || key === 'uiPreferences' || key === 'rebalance' || key === 'toast',
+    ) && (!update.rebalance || sameRebalanceData(previous, { ...previous, rebalance: update.rebalance }));
+    if (!viewOnly || postingToken) assertTransferPostingAvailable(previous.rebalance, postingToken);
     if (
       previous.supplierAssignments !== undefined &&
       update.suppliers !== undefined
@@ -173,9 +181,7 @@ export function createWorkspaceSession({
       saveView &&
       next.catalog === previous.catalog &&
       next.supplierAssignments === previous.supplierAssignments &&
-      Object.keys(update).every((key) =>
-        key === 'page' || key === 'uiPreferences' || key === 'rebalance' || key === 'toast',
-      ) &&
+      viewOnly &&
       sameRebalanceData(previous, next)
     ) {
       const view = workspaceView(next);
@@ -214,13 +220,19 @@ export function createWorkspaceSession({
           ...next.rebalance,
           accepted: [],
           acceptedRevision: 0,
+          postedAt: undefined,
+          ordersApplied: undefined,
+          transferPosting: undefined,
           proposal: null,
           selectedLineIds: [],
           rejectedLineIds: [],
         },
       };
+    const didRecalculateOrders =
+      ordersNeedRecalculation(previous.rebalance) && !ordersNeedRecalculation(next.rebalance) &&
+      previous.rebalance.accepted === next.rebalance.accepted;
     if (
-      !minMaxChanged &&
+      !minMaxChanged && !didRecalculateOrders &&
       (previous.edits !== next.edits ||
         previous.settings !== next.settings ||
         previous.supplierAssignments !== next.supplierAssignments ||
@@ -293,10 +305,50 @@ export function createWorkspaceSession({
 
   return {
     getState: () => state,
+    postTransfers(expectedRevision: number, patch: (current: AppState) => Partial<AppState>): Promise<void> {
+      const operation = tail.then(async () => {
+        assertTransferPostingAvailable(state.rebalance);
+        if (state.workspaceRevision !== expectedRevision) throw new WorkspaceConflictError();
+        const token = id();
+        await persist({
+          rebalance: {
+            ...state.rebalance,
+            transferPosting: { token, expiresAt: Date.now() + POSTING_TIMEOUT_MS },
+          },
+        }, state);
+        try {
+          // A large document may finish preparing the first write after its lease
+          // has elapsed. Renew against that exact revision before applying the batch.
+          if (!activeTransferPosting(state.rebalance)) {
+            await persist({ rebalance: { ...state.rebalance,
+              transferPosting: { token, expiresAt: Date.now() + POSTING_TIMEOUT_MS },
+            } }, state);
+          }
+          const update = patch(state);
+          await persist({
+            ...update,
+            rebalance: { ...(update.rebalance ?? state.rebalance), transferPosting: undefined },
+          }, state, token);
+        } catch (error) {
+          if (state.rebalance.transferPosting?.token === token) {
+            // The same revision check protects recovery if the save reached the server
+            // or another tab took over after expiration.
+            await persist({
+              rebalance: { ...state.rebalance, transferPosting: undefined },
+            }, state, activeTransferPosting(state.rebalance)?.token).catch(() => undefined);
+          }
+          throw error;
+        }
+      });
+      tail = operation.catch(() => undefined);
+      return operation;
+    },
     restore(workspace: StoredWorkspace): Promise<void> {
       const operation = tail.then(async () => {
+        assertTransferPostingAvailable(state.rebalance);
         const next = attachSupplierCatalog(createInitialState({
           ...workspace.data,
+          rebalance: { ...workspace.data.rebalance, transferPosting: undefined },
           importEpoch: state.importEpoch + 1,
           workspaceId: id(),
           snapshotId: workspace.snapshotId,

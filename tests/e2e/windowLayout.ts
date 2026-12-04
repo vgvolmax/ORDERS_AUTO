@@ -116,8 +116,11 @@ test('E2E-35 order, transfer and invoice layouts fit with long identifiers', asy
   }
   await page.screenshot({ path: testInfo.outputPath('35-transfer-1024.png') });
   await transfer.getByRole('checkbox', { name: 'Выбрать все предложения по поиску' }).check();
-  await transfer.getByRole('button', { name: /^Принять выбранные в перемещении/ }).click();
-  await page.getByRole('button', { name: 'Принять перемещения', exact: true }).click();
+  await transfer.getByRole('button', { name: /^Провести выбранные в перемещении/ }).click();
+  await page.getByRole('button', { name: 'Провести перемещения', exact: true }).click();
+  await menu.getByRole('button', { name: 'Заказы', exact: true }).click();
+  await page.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
+  await expect(page.getByText('Все проведённые перемещения учтены', { exact: true })).toBeVisible();
   await menu.getByRole('button', { name: 'Все товары', exact: true }).click();
   await page.getByRole('button', { name: /Учтённые перемещения/ }).first().click();
   const included = page.getByRole('dialog', { name: 'Учтённые перемещения' });

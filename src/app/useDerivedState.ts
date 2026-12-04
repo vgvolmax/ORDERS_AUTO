@@ -1,3 +1,4 @@
+import { appliedTransfers } from '../domain/transferPosting';
 import { useMemo } from 'react';
 import type { AppState } from './appStore';
 import { derive, type DerivedState } from './selectors';
@@ -23,7 +24,10 @@ export function useDerivedState(state: AppState): DerivedState {
       state.exportedOrderIds,
       state.reviewedOrderIds,
       state.snapshotId,
-      state.rebalance.accepted,
+      appliedTransfers(state.rebalance),
+      state.rebalance.accepted.some(({ qty }) => !Number.isInteger(qty))
+        ? state.rebalance.accepted
+        : null,
       state.rebalance.registry,
       state.rebalance.policies,
       state.rebalance.proposal,

@@ -99,7 +99,7 @@ export async function buildRebalancingWorkbook(
   for (const t of inSourceOrder(accepted))
     acceptedSheet.addRow([
       ...movement(t),
-      'Принято — учтено в потребности',
+      'Проведено · учтено в прогнозе перемещений',
       t.transferId,
       t.acceptedAt,
       t.sourceRunId,
@@ -139,7 +139,7 @@ export async function buildRebalancingWorkbook(
     'Принятый выход',
     'Прогноз остатка',
     'Нужно без перемещений',
-    'Текущая закупка',
+    'Прогноз закупки',
     'Цена закупки, ₽',
     'Текущая сумма, ₽',
   ]);
@@ -258,7 +258,7 @@ export async function buildRebalancingWorkbook(
     ['Условия предложения', proposal ? JSON.stringify(proposal.config) : null],
     [
       'Пояснение',
-      'Только лист «Принятые» влияет на закупку. Предложения и галочки не учтены.',
+      'В прогнозе учтены проведённые перемещения из листа «Принятые».',
     ],
     [
       'Деньги',
@@ -266,7 +266,7 @@ export async function buildRebalancingWorkbook(
     ],
     [
       'Ручные количества',
-      'Сводка показывает расчётную потребность. Файлы поставщика учитывают ручные количества заказа.',
+      'Сводка показывает прогноз по проведённым перемещениям. Файлы поставщика используют данные последнего пересчёта заказов.',
     ],
   ]);
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;

@@ -8,6 +8,7 @@ import './orderEditing';
 import './windowLayout';
 import './sharedCatalog';
 import './acceptedCatalog';
+import './transferSync';
 
 function supplierLinks(page: Page, skuCode: string) {
   return page.getByRole('button', { name: `Связи ${skuCode}`, exact: true });
@@ -265,14 +266,14 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
     .getByRole('checkbox', { name: 'Выбрать видимые предложения', exact: true })
     .check();
   await page
-    .getByRole('button', { name: 'Принять выбранные (4)', exact: true })
+    .getByRole('button', { name: 'Провести выбранные (4)', exact: true })
     .click();
   let confirmation = page.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
     exact: true,
   });
   await confirmation
-    .getByRole('button', { name: 'Принять перемещения', exact: true })
+    .getByRole('button', { name: 'Провести перемещения', exact: true })
     .click();
   await expect(confirmation).toHaveCount(0);
   await page
@@ -304,23 +305,21 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
     })
     .click();
   confirmation = page.getByRole('dialog', {
-    name: 'Отменить принятие перемещения',
+    name: 'Отменить проведение перемещений',
     exact: true,
   });
-  await expect(confirmation).toContainText('Строк: 1.');
-  await expect(
-    confirmation.getByRole('group', { name: 'Изменение закупки', exact: true }),
-  ).toContainText('1 500,00');
+  await expect(confirmation).toContainText('Строк к отмене · 1');
+  await expect(confirmation).toContainText('1 500,00');
   await confirmation
-    .getByRole('button', { name: 'Отменить принятие', exact: true })
+    .getByRole('button', { name: 'Отменить проведение', exact: true })
     .click();
   await expect(confirmation).toHaveCount(0);
-  await expect(drawer).toContainText('Принято строк: 1 из 2');
+  await expect(drawer).toContainText('Проведено строк: 1 из 2');
   await drawer
     .getByRole('button', { name: 'Закрыть карточку', exact: true })
     .click();
   await page.reload();
-  await page.getByRole('tab', { name: 'Принятые', exact: true }).click();
+  await page.getByRole('tab', { name: 'Проведённые', exact: true }).click();
   await page
     .getByLabel('Отправитель принятых', { exact: true })
     .selectOption({ label: 'Донор Б' });
@@ -332,18 +331,18 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
     .check();
   await page
     .getByRole('button', {
-      name: 'Отменить принятие выбранных направлений (1)',
+      name: 'Отменить проведение выбранных направлений (1)',
       exact: true,
     })
     .click();
   confirmation = page.getByRole('dialog', {
-    name: 'Отменить принятие перемещений',
+    name: 'Отменить проведение перемещений',
     exact: true,
   });
-  await expect(confirmation).toContainText('Строк: 2.');
-  await expect(confirmation).toContainText('Донор: Донор Б.');
+  await expect(confirmation).toContainText('Строк к отмене · 2');
+  await expect(confirmation).toContainText('Отправители · Донор Б');
   await confirmation
-    .getByRole('button', { name: 'Отменить принятие', exact: true })
+    .getByRole('button', { name: 'Отменить проведение', exact: true })
     .click();
   await expect(confirmation).toHaveCount(0);
   await page
@@ -351,13 +350,16 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
     .click();
   await expect(
     page.getByRole('heading', {
-      name: 'Принятые перемещения · 1',
+      name: 'Проведённые перемещения · 1',
       exact: true,
     }),
   ).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'CSV Донор Б → Получатель', exact: true }),
   ).toHaveCount(0);
+  await page.getByRole('button', { name: 'Заказы', exact: true }).click();
+  await page.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
+  await expect(page.getByText('Все проведённые перемещения учтены', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Все товары', exact: true }).click();
   const indicator = page.getByRole('button', {
     name: 'Учтённые перемещения CANCEL-B',
@@ -396,12 +398,12 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
   await page
     .getByRole('button', { name: 'Перемещения', exact: true })
     .click();
-  await page.getByRole('tab', { name: 'Принятые', exact: true }).click();
+  await page.getByRole('tab', { name: 'Проведённые', exact: true }).click();
   await page
     .getByRole('button', { name: 'Состав Донор А → Получатель', exact: true })
     .click();
   drawer = page.getByRole('dialog', {
-    name: 'Принято: Донор А → Получатель',
+    name: 'Проведено: Донор А → Получатель',
     exact: true,
   });
   await drawer
@@ -417,11 +419,11 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
     })
     .click();
   confirmation = page.getByRole('dialog', {
-    name: 'Отменить принятие перемещения',
+    name: 'Отменить проведение перемещений',
     exact: true,
   });
   await confirmation
-    .getByRole('button', { name: 'Отменить принятие', exact: true })
+    .getByRole('button', { name: 'Отменить проведение', exact: true })
     .click();
   await expect(confirmation).toHaveCount(0);
   await expect(drawer).toContainText('В этом направлении больше нет позиций.');
@@ -430,14 +432,14 @@ test('E2E-20 bulk revoke respects SKU search and direction filters, survives rel
     .click();
   await expect(
     page.getByText(
-      'Принятых перемещений пока нет. Примите предложения на вкладке «Результаты».',
+      'Проведённых перемещений пока нет. Проведите предложения на вкладке «Результаты».',
       { exact: true },
     ),
   ).toBeVisible();
   await page.reload();
   await expect(
     page.getByText(
-      'Принятых перемещений пока нет. Примите предложения на вкладке «Результаты».',
+      'Проведённых перемещений пока нет. Проведите предложения на вкладке «Результаты».',
       { exact: true },
     ),
   ).toBeVisible();
@@ -530,14 +532,14 @@ test('E2E-19 stable rebalancing chrome and accepted route register export full c
     .getByRole('checkbox', { name: 'Выбрать видимые предложения', exact: true })
     .check();
   await page
-    .getByRole('button', { name: 'Принять выбранные (264)', exact: true })
+    .getByRole('button', { name: 'Провести выбранные (264)', exact: true })
     .click();
   const confirmation = page.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
     exact: true,
   });
   await confirmation
-    .getByRole('button', { name: 'Принять перемещения', exact: true })
+    .getByRole('button', { name: 'Провести перемещения', exact: true })
     .click();
   await expect(confirmation).toHaveCount(0);
   const frame = () =>
@@ -555,7 +557,7 @@ test('E2E-19 stable rebalancing chrome and accepted route register export full c
     await page.setViewportSize({ width: 1280, height });
     await page.getByRole('tab', { name: 'Маршруты', exact: true }).click();
     const reference = await frame();
-    for (const label of ['Условия', 'Результаты', 'Принятые', 'Маршруты']) {
+    for (const label of ['Условия', 'Результаты', 'Проведённые', 'Маршруты']) {
       await page.getByRole('tab', { name: label, exact: true }).click();
       await expect(
         page.getByRole('tab', { name: label, exact: true }),
@@ -574,10 +576,10 @@ test('E2E-19 stable rebalancing chrome and accepted route register export full c
         })
         .toEqual([]);
     }
-    await page.getByRole('tab', { name: 'Принятые', exact: true }).click();
+    await page.getByRole('tab', { name: 'Проведённые', exact: true }).click();
     await expect(
       page.getByRole('heading', {
-        name: 'Принятые перемещения · 132',
+        name: 'Проведённые перемещения · 132',
         exact: true,
       }),
     ).toBeVisible();
@@ -620,7 +622,7 @@ test('E2E-19 stable rebalancing chrome and accepted route register export full c
     })
     .check();
   await page
-    .getByLabel('Поиск принятых перемещений', { exact: true })
+    .getByLabel('Поиск проведённых перемещений', { exact: true })
     .fill('AC00A');
   await expect(
     page.getByText('Выбрано: 132 · Скрыто фильтрами: 121', { exact: true }),
@@ -651,7 +653,7 @@ test('E2E-19 stable rebalancing chrome and accepted route register export full c
     .getByRole('button', { name: 'Состав Склад 01 → Склад 02', exact: true })
     .click();
   const composition = page.getByRole('dialog', {
-    name: 'Принято: Склад 01 → Склад 02',
+    name: 'Проведено: Склад 01 → Склад 02',
     exact: true,
   });
   await expect(composition.getByText('AC00B', { exact: true })).toBeVisible();
@@ -662,10 +664,10 @@ test('E2E-19 stable rebalancing chrome and accepted route register export full c
     .waitFor({ state: 'hidden' });
   await page.reload();
   await expect(
-    page.getByRole('tab', { name: 'Принятые', exact: true }),
+    page.getByRole('tab', { name: 'Проведённые', exact: true }),
   ).toHaveAttribute('aria-selected', 'true');
   await expect(
-    page.getByLabel('Поиск принятых перемещений', { exact: true }),
+    page.getByLabel('Поиск проведённых перемещений', { exact: true }),
   ).toHaveValue('AC00A');
   await expect(
     page
@@ -836,14 +838,14 @@ test('E2E-18 one SKU per donor-recipient must meet the minimum; other SKUs and d
     .getByRole('checkbox', { name: 'Выбрать видимые предложения', exact: true })
     .check();
   await page
-    .getByRole('button', { name: 'Принять выбранные (3)', exact: true })
+    .getByRole('button', { name: 'Провести выбранные (3)', exact: true })
     .click();
   const confirmation = page.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
     exact: true,
   });
   await confirmation
-    .getByRole('button', { name: 'Принять перемещения', exact: true })
+    .getByRole('button', { name: 'Провести перемещения', exact: true })
     .click();
   await expect(confirmation).toHaveCount(0);
   await page.reload();
@@ -1421,24 +1423,24 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
     fullPage: true,
   });
   await transferDrawer
-    .getByRole('button', { name: 'Принять выбранные в перемещении (1)' })
+    .getByRole('button', { name: 'Провести выбранные в перемещении (1)' })
     .click();
   await expect(
-    page.getByRole('dialog', { name: 'Принять выбранные перемещения' }),
-  ).toContainText('50 → 35');
+    page.getByRole('dialog', { name: 'Провести выбранные перемещения' }),
+  ).toContainText('пересчитайте заказы отдельно');
   await page.screenshot({
     path: testInfo.outputPath('05-acceptance-1280.png'),
     fullPage: true,
   });
   await page
-    .getByRole('button', { name: 'Принять перемещения', exact: true })
+    .getByRole('button', { name: 'Провести перемещения', exact: true })
     .click();
   await expect(transferDrawer).toHaveCount(0);
   await page
     .getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' })
     .click();
   await expect(
-    transferDrawer.getByText('Принято', { exact: true }),
+    transferDrawer.getByText('Проведено', { exact: true }),
   ).toBeVisible();
   await expect(transferDrawer.getByRole('spinbutton')).toHaveCount(0);
   await expect(transferDrawer).toContainText('75 → 60');
@@ -1457,6 +1459,14 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
     page.getByRole('checkbox', { name: /Выбрать перемещение SKU1 Донор Б/ }),
   ).toBeChecked();
   await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Заказы', exact: true }).click();
+  const workflow = page.getByRole('region', { name: 'Перемещения в заказах' });
+  await expect(workflow).toContainText('Есть новые перемещения');
+  await expect(workflow.locator('time')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /ZIP по всей сети/ })).toBeDisabled();
+  await workflow.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
+  await expect(workflow).toContainText('Все проведённые перемещения учтены');
+  await expect(workflow.locator('time')).toHaveCount(2);
   await page.getByRole('button', { name: 'Получатель', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: 'Получатель', exact: true }),
@@ -1608,20 +1618,23 @@ test('E2E-07 accepted movements drive orders, export and survive reload offline'
   await page
     .getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' })
     .click();
-  await page.getByRole('button', { name: /Отменить принятие SKU1/ }).click();
+  await page.getByRole('button', { name: /Отменить проведение SKU1/ }).click();
   await expect(
-    page.getByRole('dialog', { name: 'Отменить принятие перемещения' }),
-  ).toContainText('ручные количества');
+    page.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
+  ).toContainText('пересчитайте заказы отдельно');
   await page
-    .getByRole('button', { name: 'Отменить принятие', exact: true })
+    .getByRole('button', { name: 'Отменить проведение', exact: true })
     .click();
   await expect(
-    page.getByRole('dialog', { name: 'Отменить принятие перемещения' }),
+    page.getByRole('dialog', { name: 'Отменить проведение перемещений' }),
   ).toHaveCount(0);
   await expect(transferDrawer).toContainText(
     'В этом направлении больше нет позиций.',
   );
   await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Заказы', exact: true }).click();
+  await page.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
+  await expect(page.getByText('Все проведённые перемещения учтены', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Получатель', exact: true }).click();
   await expect(
     page.getByRole('heading', { name: 'Получатель', exact: true }),
@@ -1724,7 +1737,7 @@ for (const { count, width, height } of [
     const viewport = drawer.locator('.virtual-scroll');
     await expect(viewport).toHaveCount(1);
     const button = drawer.getByRole('button', {
-      name: /Принять выбранные в перемещении/,
+      name: /Провести выбранные в перемещении/,
     });
     const expectContainedScroll = () =>
       expect
@@ -1825,7 +1838,7 @@ for (const { count, width, height } of [
       .getByRole('checkbox', { name: /Выбрать перемещение SKU0001/ })
       .check();
     await expect(
-      drawer.getByText('Выбрано к принятию: 1', { exact: true }),
+      drawer.getByText('Выбрано к проведению: 1', { exact: true }),
     ).toBeVisible();
     await expect(button).toBeEnabled();
     await viewport.evaluate((el) => {
@@ -1837,7 +1850,7 @@ for (const { count, width, height } of [
     await expect(lastRow).toHaveCount(1);
     await lastRow.getByRole('checkbox').check();
     await expect(button).toHaveAccessibleName(
-      'Принять выбранные в перемещении (2)',
+      'Провести выбранные в перемещении (2)',
     );
     await drawer
       .getByRole('button', {
@@ -1888,28 +1901,22 @@ for (const { count, width, height } of [
     await cell.click();
     await button.click();
     const confirm = page.getByRole('dialog', {
-      name: 'Принять выбранные перемещения',
+      name: 'Провести выбранные перемещения',
     });
     await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText('Донор: Егорьевск');
-    const acceptanceFrame = await confirm
-      .locator('.virtual-scroll')
-      .boundingBox();
-    const consequence = await confirm
-      .getByRole('columnheader', { name: 'Было → станет', exact: true })
-      .boundingBox();
-    expect(consequence!.x).toBeGreaterThanOrEqual(acceptanceFrame!.x);
-    expect(consequence!.x + consequence!.width).toBeLessThanOrEqual(
-      acceptanceFrame!.x + acceptanceFrame!.width + 1,
-    );
+    await expect(confirm).toContainText('Отправители · Егорьевск');
+    const confirmationBox = await confirm.boundingBox();
+    expect(confirmationBox!.x).toBeGreaterThanOrEqual(0);
+    expect(confirmationBox!.x + confirmationBox!.width).toBeLessThanOrEqual(width);
+    await expect(confirm.getByRole('button', { name: 'Провести перемещения', exact: true })).toBeVisible();
     await confirm
-      .getByRole('button', { name: 'Принять перемещения', exact: true })
+      .getByRole('button', { name: 'Провести перемещения', exact: true })
       .click();
     await expect(confirm).toHaveCount(0);
     await expect(drawer).toHaveCount(0);
     await cell.click();
     await expect(
-      drawer.getByLabel('Принято на сумму в перемещении'),
+      drawer.getByLabel('Проведено на сумму в перемещении'),
     ).toContainText('1 800,00');
     await expectFooter();
     await drawer
@@ -1935,10 +1942,10 @@ for (const { count, width, height } of [
     expect(csv.split('\r\n')).toHaveLength(4);
     expect(csv).not.toContain('SKU0002;');
     await drawer.getByRole('button', { name: 'Закрыть карточку' }).click();
-    await expect(cell).toContainText(`Принято: 2 из ${count}`);
+    await expect(cell).toContainText(`Проведено: 2 из ${count}`);
     await expect(cell).not.toContainText('Отклонено: 1');
     await expect(
-      page.getByText('Принято на сумму', { exact: true }).locator('..'),
+      page.getByText('Проведено на сумму', { exact: true }).locator('..'),
     ).toContainText('1 800,00');
     await page
       .getByRole('textbox', {
@@ -2418,7 +2425,7 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
   await expect(skippedMetric.locator('.coverage-quantity')).toHaveText('2 шт');
   await expect(skippedMetric).toContainText('200,00');
   await expect(skippedMetric).toContainText('1 SKU');
-  await expect(coverageMetric(page, 'Принято на сумму')).toContainText('0,00');
+  await expect(coverageMetric(page, 'Проведено на сумму')).toContainText('0,00');
   await expect(
     page.getByRole('heading', {
       name: 'Перемещения по направлениям · 2',
@@ -2521,34 +2528,31 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
   await fullRow.getByRole('checkbox').check();
   await transfer
     .getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
       exact: true,
     })
     .click();
   const confirmation = page.getByRole('dialog', {
-    name: 'Принять выбранные перемещения',
+    name: 'Провести выбранные перемещения',
     exact: true,
   });
-  await expect(confirmation).toContainText('Строк: 1');
-  await expect(
-    confirmation.getByRole('row').filter({ hasText: 'FULL1' }),
-  ).toContainText('8 → 0');
+  await expect(confirmation).toContainText('Строк к проведению · 1');
   await confirmation
     .getByRole('button', { name: 'Отмена', exact: true })
     .click();
   await expect(fullRow).toContainText('Предложено');
   await transfer
     .getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
       exact: true,
     })
     .click();
   await confirmation
-    .getByRole('button', { name: 'Принять перемещения', exact: true })
+    .getByRole('button', { name: 'Провести перемещения', exact: true })
     .click();
   await expect(transfer).toHaveCount(0);
   await route.click();
-  await expect(fullRow.getByText('Принято', { exact: true })).toBeVisible();
+  await expect(fullRow.getByText('Проведено', { exact: true })).toBeVisible();
   await expect(
     transfer.getByRole('row').filter({ hasText: 'FULL2' }),
   ).toContainText('Предложено');
@@ -2569,11 +2573,14 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
   await expect(
     coverageMetric(page, 'Предложено к перемещению').locator('.coverage-quantity'),
   ).toHaveText('32 шт');
-  await expect(coverageMetric(page, 'Принято на сумму')).toContainText(
+  await expect(coverageMetric(page, 'Проведено на сумму')).toContainText(
     '800,00',
   );
   await expect(skippedMetric.locator('.coverage-quantity')).toHaveText('2 шт');
 
+  await page.getByRole('button', { name: 'Заказы', exact: true }).click();
+  await page.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
+  await expect(page.getByText('Все проведённые перемещения учтены', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Первый', exact: true }).click();
   await page
     .getByRole('checkbox', {
@@ -2633,14 +2640,14 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
     page.getByText('Сеанс сохранён на этом компьютере', { exact: true }),
   ).toBeVisible();
   await page.reload();
-  await expect(coverageMetric(page, 'Принято на сумму')).toContainText(
+  await expect(coverageMetric(page, 'Проведено на сумму')).toContainText(
     '800,00',
   );
   await expect(skippedMetric.locator('.coverage-quantity')).toHaveText('2 шт');
   await route.click();
   await expect(
     transfer.getByRole('row').filter({ hasText: 'FULL1' }),
-  ).toContainText('Принято');
+  ).toContainText('Проведено');
   await expect(
     transfer.getByRole('row').filter({ hasText: 'FULL2' }),
   ).toContainText('Предложено');
@@ -2654,7 +2661,7 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
   await expect(
     page.getByText(/Предложения устарели после изменения условий/),
   ).toBeVisible();
-  await expect(coverageMetric(page, 'Принято на сумму')).toContainText(
+  await expect(coverageMetric(page, 'Проведено на сумму')).toContainText(
     '800,00',
   );
   await page.getByRole('button', { name: 'Первый', exact: true }).click();
@@ -2681,7 +2688,7 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
   await route.click();
   await expect(
     transfer.getByRole('row').filter({ hasText: 'FULL1' }),
-  ).toContainText('Принято');
+  ).toContainText('Проведено');
   const unacceptedRow = transfer.getByRole('row').filter({ hasText: 'FULL2' });
   await unacceptedRow.scrollIntoViewIfNeeded();
   await expect(unacceptedRow.getByRole('checkbox')).toBeDisabled();
@@ -2697,22 +2704,25 @@ test('E2E-11 partial coverage preserves twelve units, two remain, and accepted s
     readFileSync((await (await stillAcceptedDownload).path())!, 'utf8'),
   ).toBe(csv);
   await transfer
-    .getByRole('button', { name: /Отменить принятие FULL1/ })
+    .getByRole('button', { name: /Отменить проведение FULL1/ })
     .click();
   const revoke = page.getByRole('dialog', {
-    name: 'Отменить принятие перемещения',
+    name: 'Отменить проведение перемещений',
     exact: true,
   });
   await expect(revoke).toBeVisible();
   await revoke
-    .getByRole('button', { name: 'Отменить принятие', exact: true })
+    .getByRole('button', { name: 'Отменить проведение', exact: true })
     .click();
   await expect(revoke).toHaveCount(0);
   await expect(
     transfer.getByRole('row').filter({ hasText: 'FULL1' }),
   ).toContainText('Предложено');
   await page.keyboard.press('Escape');
-  await expect(coverageMetric(page, 'Принято на сумму')).toContainText('0,00');
+  await expect(coverageMetric(page, 'Проведено на сумму')).toContainText('0,00');
+  await page.getByRole('button', { name: 'Заказы', exact: true }).click();
+  await page.getByRole('button', { name: 'Пересчитать заказы', exact: true }).click();
+  await expect(page.getByText('Все проведённые перемещения учтены', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Первый', exact: true }).click();
   await expect(
     page.getByRole('row').filter({ hasText: 'FULL1' }),
@@ -2980,16 +2990,16 @@ test('E2E-14 formatted codes, supplier identity and opaque transfer matrix work 
     .check();
   await drawer
     .getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: 'Провести выбранные в перемещении (1)',
       exact: true,
     })
     .click();
   await page
-    .getByRole('dialog', { name: 'Принять выбранные перемещения' })
-    .getByRole('button', { name: 'Принять перемещения', exact: true })
+    .getByRole('dialog', { name: 'Провести выбранные перемещения' })
+    .getByRole('button', { name: 'Провести перемещения', exact: true })
     .click();
   await expect(drawer).toHaveCount(0);
-  await expect(page.locator('.toast')).toContainText('Перемещения приняты');
+  await expect(page.locator('.toast')).toContainText('Перемещения проведены');
   expect(evidence.pageErrors).toEqual([]);
   expect(evidence.consoleErrors).toEqual([]);
   expect(evidence.remoteRequests).toEqual([]);
@@ -3767,15 +3777,15 @@ test(`E2E-26 manual transfer quantities survive reload and Excel export (${mode}
   await query.fill('');
   await expect(routeB).toContainText('35 шт');
   await app.getByRole('checkbox', { name: 'Выбрать видимые предложения', exact: true }).check();
-  await app.getByRole('button', { name: 'Принять выбранные (2)', exact: true }).click();
-  const confirmation = app.getByRole('dialog', { name: 'Принять выбранные перемещения', exact: true });
-  await confirmation.getByRole('button', { name: 'Принять перемещения', exact: true }).click();
+  await app.getByRole('button', { name: 'Провести выбранные (2)', exact: true }).click();
+  const confirmation = app.getByRole('dialog', { name: 'Провести выбранные перемещения', exact: true });
+  await confirmation.getByRole('button', { name: 'Провести перемещения', exact: true }).click();
   await expect(confirmation).toHaveCount(0);
   await page.mouse.move(1, 1);
   await expect(routeA).toHaveCSS('background-color', 'rgb(238, 249, 242)');
   await expect(routeB).toHaveCSS('background-color', 'rgb(238, 249, 242)');
 
-  await app.getByRole('tab', { name: 'Принятые', exact: true }).click();
+  await app.getByRole('tab', { name: 'Проведённые', exact: true }).click();
   await app.getByRole('checkbox', { name: 'Выбрать все направления по фильтрам', exact: true }).check();
   const download = page.waitForEvent('download');
   await app.getByRole('button', { name: 'Excel выбранных (2)', exact: true }).click();

@@ -17,6 +17,7 @@ import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 import {
   createProposal,
   prepareAcceptedChange,
+  prepareOrderRecalculation,
 } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
 
@@ -296,7 +297,7 @@ describe('minimum amount belongs to one SKU from one donor to one recipient', ()
       1,
     );
   });
-  it('keeps ten units in purchasing until acceptance, then leaves exactly two units to purchase', () => {
+  it('keeps ten units in purchasing until recalculation, then leaves exactly two units to purchase', () => {
     let state = rebalanceAppState();
     state.minMax!.skus[0]!.referencePrice = 1000;
     state.minMax!.branchStocks.forEach((r, i) => {
@@ -321,6 +322,8 @@ describe('minimum amount belongs to one SKU from one donor to one recipient', ()
         expectedRevision: 0,
       }).patch,
     };
+    expect(need()).toBe(10);
+    state = { ...state, ...prepareOrderRecalculation(state).patch };
     expect(need()).toBe(2);
     expect(state.rebalance.accepted.map((t) => t.qty)).toEqual([8]);
     state = {
@@ -331,6 +334,8 @@ describe('minimum amount belongs to one SKU from one donor to one recipient', ()
         expectedRevision: 1,
       }).patch,
     };
+    expect(need()).toBe(2);
+    state = { ...state, ...prepareOrderRecalculation(state).patch };
     expect(need()).toBe(10);
   });
   it('never combines opposite directions or accepted documents from distinct runs', () => {

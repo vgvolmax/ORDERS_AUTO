@@ -5,10 +5,9 @@ import { orderToCsv } from '../../src/export/csv';
 import { buildSupplierWorkbook } from '../../src/export/supplierWorkbook';
 import {
   createProposal,
-  prepareAcceptedChange,
 } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
-import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
 
 it('exports excluded document direction, amount and threshold alongside retained partial coverage', async () => {
   const s = rebalanceAppState();
@@ -54,7 +53,7 @@ function state() {
   s.rebalance.proposal = createProposal(s);
   s = {
     ...s,
-    ...prepareAcceptedChange(s, {
+    ...appliedPosting(s, {
       kind: 'accept',
       ids: [s.rebalance.proposal.transfers[0]!.sourceLineId],
       expectedRevision: 0,

@@ -31,6 +31,7 @@ export interface Store {
   set: (patch: StatePatch) => void;
   commit?: (patch: StatePatch, rebase?: WorkspaceRebaseCheck) => Promise<void>;
   saving?: boolean;
+  postTransfers?: (expectedRevision: number, patch: (current: AppState) => Partial<AppState>) => Promise<void>;
   restore?: (workspace: StoredWorkspace) => Promise<void>;
   shared?: {
     team: string | null;
