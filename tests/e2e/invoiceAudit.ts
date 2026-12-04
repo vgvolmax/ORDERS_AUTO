@@ -8,6 +8,8 @@ import { derive } from '../../src/app/selectors';
 import { workspaceFromState } from '../../src/app/workspaceSession';
 import { payloadHeaderId, readPayload, seedPayload, type DocSummary, type SeedRecord, type WorkingDocumentBridge } from '../../src/appbox/documentValue';
 import { historyOrderKey, type InvoiceHistoryRecord } from '../../src/domain/invoiceHistory';
+import { invoiceOrderRowId } from '../../src/domain/invoices';
+import { seedSupplierAssignments } from '../../src/domain/supplierAssignments';
 import { createSupplierCatalog } from '../../src/domain/supplierCatalog';
 import { sharedCatalogFromLocal } from '../../src/domain/sharedSupplierCatalog';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
@@ -65,6 +67,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   const entries = new Map<string, Row>();
   let revision = 0;
   let opens = 0;
+  let failNextWorkRead = false;
   const commandLog: Command[] = [];
   let beforeInvoiceCommand: (() => Promise<void>) | undefined;
   const archiveReads: Query['collection'][] = [];
@@ -110,7 +113,13 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     for (const key of entries.keys()) if (key.startsWith('work')) entries.delete(key);
     work.forEach(entry => put(entry));
   }
-  const read = async (q: Query) => ({ document: doc(), ...pageRows(q, [...entries].filter(([key]) => key.startsWith(q.collection)).map(([,row]) => row)) });
+  const read = async (q: Query) => {
+    if (failNextWorkRead && q.collection === 'work') {
+      failNextWorkRead = false;
+      throw new Error('Временный сбой связи с AppBox');
+    }
+    return { document: doc(), ...pageRows(q, [...entries].filter(([key]) => key.startsWith(q.collection)).map(([,row]) => row)) };
+  };
   await publish(initialState);
   await page.exposeFunction('audit88read', read);
   await page.exposeFunction('audit88command', async (command: Command) => {
@@ -213,6 +222,8 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   return {
     updateArchive: () => { archiveList[0]!.updatedAt++; },
     publish, read, commandLog, archiveReads,
+    failWorkRead: () => { failNextWorkRead = true; },
+    changeRoleToView: () => { mode.view = true; },
     publishHistory: async (records: InvoiceHistoryRecord[]) => {
       const replacement = await seedPayload('invoices', records);
       revision++;
@@ -612,4 +623,229 @@ test('a downloaded CSV can be recorded after leaving and returning to Orders', a
   await expect(page.getByText('Версия выгрузки сохранена.',{exact:true})).toBeVisible();
   const persisted = await readPayload<{workspace:ReturnType<typeof workspaceFromState>}>({read:backend.read},'work');
   expect(persisted.value?.workspace.data.exportedOrders).toHaveLength(1);
+});
+
+const goTo = (page: Page, name: string) => nav(page).getByRole('button', {name, exact:true}).click();
+const historyTab = (page: Page) => page.getByRole('button',{name:'История отказов',exact:true});
+const currentWork = (b: Awaited<ReturnType<typeof boot>>) =>
+  readPayload<{workspace:ReturnType<typeof workspaceFromState>}>({read:b.read},'work');
+
+function archivedFile(name: string, lines: [string, string, string, number][]) {
+  const file = book(name, [
+    [`Поставщик: ${supplier}, ИНН 123456789012`],
+    ['Код 1С', 'Артикул', 'Наименование', 'Кол-во', 'Ед.', 'Цена без скидки', 'Цена со скидкой', 'Сумма со скидкой'],
+    ...lines.map(([code, article, name, qty])=>[code, article, name, qty, 'шт', 100, 100, qty*100]),
+  ]);
+  return {name, sheets:[], base64:file.buffer.toString('base64')};
+}
+
+test('closing a shared reconciliation requires the updated bundle', async ({page}) => {
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.page = 'orders';
+  const minMax = state.minMax!;
+  const supplierData = state.suppliers!;
+  minMax.skus.push({...minMax.skus[0]!,code:'SKU2',article:'A2',name:'Дополнительный товар'});
+  minMax.branchStocks.push(...minMax.branchStocks.map(stock=>({...stock,skuCode:'SKU2'})));
+  supplierData.history.push({...supplierData.history[0]!,skuCode:'SKU2',skuName:'Дополнительный товар'});
+  state.supplierAssignments = seedSupplierAssignments(supplierData.history);
+  const order = derive(state).projection.orders[0]!;
+  expect(order.lines.map(line=>line.orderQty)).toEqual([50,50]);
+  state.reviewedOrderIds = [order.id];
+  const b = await boot(page,state,{corruptArchive:true});
+  const recId = historyOrderKey(state.workspaceId,[order.id]);
+  const position = (skuCode: string) => ({
+    key:JSON.stringify([order.id,invoiceOrderRowId(skuCode,'шт')]),
+    stockStatus:'BELOW_MIN' as const,
+  });
+  const first = archivedFile('первый.xlsx', [['SKU1','A1','Товар для перемещения',30],['SKU2','A2','Дополнительный товар',30]]);
+  const second = archivedFile('дополнение.xlsx', [['SKU1','A1','Товар для перемещения',20]]);
+  const company = {name:supplier,inn:'123456789012'};
+  const record: InvoiceHistoryRecord = {
+    id:recId,sourceId:state.workspaceId,basis:'preferred',orderIds:[order.id],orderSupplier:supplier,
+    revisions:[{kind:'confirmed',at:'2026-12-03T08:00:00Z',supplier:company,documents:[first],positions:[position('SKU1')]}],
+  };
+  await b.publishHistory([record]);
+  await goTo(page,'Счета');
+  await page.getByRole('checkbox',{name:`Выбрать заказ ${supplier} — Получатель`}).check();
+  await page.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  await expect(page.getByText('первый.xlsx',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Сравнить',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Результат сверки',exact:true})).toBeVisible();
+
+  await historyTab(page).click();
+  await expect(page.getByText('Незавершённые сверки (1)',{exact:true})).toBeVisible();
+  await b.publishHistory([{ ...record,revisions:[...record.revisions,
+    {kind:'confirmed',at:'2026-12-03T08:30:00Z',supplier:company,documents:[first,second],positions:[position('SKU2')]},
+  ]}]);
+  await b.publish({...state,workspaceRevision:3});
+  await page.getByRole('button',{name:'Обновить историю',exact:true}).click();
+  await page.getByText('Незавершённые сверки (1)',{exact:true}).click();
+  await expect(page.getByRole('button',{name:/1 заказов/})).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(b.listReads).toBeGreaterThanOrEqual(2);
+  await page.getByRole('button',{name:'Сверка',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Завершить сверку',exact:true})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Excel для 1С',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  await expect(page.getByText('дополнение.xlsx',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Сравнить',exact:true}).click();
+  const dialog = await finishInvoice(page);
+  await dialog.getByRole('button',{name:'Сохранить итог',exact:true}).click();
+  await expect(page.getByText('Итог сверки сохранён в истории.',{exact:true})).toBeVisible();
+  const saved = (await readPayload<InvoiceHistoryRecord[]>({read:b.read},'invoices')).value?.[0];
+  const result = saved?.revisions.at(-1);
+  if (result?.kind !== 'closed') throw Error('Закрытие отсутствует');
+  expect(result.documents.map(file=>file.name)).toEqual(['первый.xlsx','дополнение.xlsx']);
+  expect(result.orders[0]?.positions.find(pos=>pos.skuCode==='SKU1')).toMatchObject({requested:50,invoiced:50,outcome:'covered'});
+
+});
+
+test('the latest downloaded CSV becomes the source even with different workstation clocks', async ({page}) => {
+  const state = initial();
+  const order = derive(state).projection.orders[0]!;
+  const oldExport = {...order,exportedAt:new Date(Date.now()+15*60*1000).toISOString(),
+    totalQty:20,totalAmount:2000,
+    lines:order.lines.map(line=>({...line,orderQty:20,amount:2000})),
+  };
+  state.exportedOrders = [oldExport];
+  const b = await boot(page,state);
+  await page.locator('.order-cell').first().click();
+  const dialog = page.getByRole('dialog',{name:'Состав заказа'});
+  const downloaded = page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
+  const file = await downloaded;
+  const csv = await readFile((await file.path())!,'utf8');
+  expect(csv).toMatch(/;50;|,50,|;50\r?\n/);
+  await expect.poll(async ()=>(await currentWork(b)).value?.workspace.data.exportedOrderIds).toContain(order.id);
+  const saved = (await currentWork(b)).value?.workspace.data.exportedOrders?.[0];
+  expect(saved?.lines[0]?.orderQty).toBe(50);
+  await dialog.getByRole('button',{name:'Сверить счёт',exact:true}).click();
+  await expect(page.getByText('Состав из выгрузки',{exact:true})).toBeVisible();
+  await expect(page.getByRole('cell',{name:'5 000,00 ₽',exact:true})).toBeVisible();
+});
+
+test('a one-off read error allows retrying the same manual correction',async ({page})=>{
+  const b = await boot(page,initial());
+  await beginInvoice(page,40);
+  const qty = page.getByRole('textbox',{name:/Количество ·/});
+  await qty.fill('37');
+  b.failWorkRead();
+  await page.getByRole('button',{name:'Excel для 1С',exact:true}).click();
+  await expect(page.getByText('Временный сбой связи с AppBox',{exact:true})).toBeVisible();
+  await expect(qty).toHaveValue('37',{timeout:1500});
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button',{name:'Excel для 1С',exact:true}).click();
+  const file = await downloaded;
+  const xls = XLSX.read(await readFile((await file.path())!));
+  const rows = XLSX.utils.sheet_to_json(xls.Sheets[xls.SheetNames[0]!]!, {header:1});
+  expect(rows[1]).toEqual(['A1','Товар для перемещения',37,'шт',100,3700]);
+});
+
+test('selecting the same set leaves manual corrections alone',async ({page})=>{
+  await boot(page,initial());
+  await beginInvoice(page,40);
+  const qty = page.getByRole('textbox',{name:/Количество ·/});
+  await qty.fill('37');
+  await page.getByRole('button',{name:'Показать источники',exact:true}).click();
+  await expect(page.getByRole('checkbox',{name:/Выбрать заказ/})).toBeChecked();
+  const all = page.getByRole('button',{name:'Все заказы поставщика',exact:true});
+  if (await all.isEnabled()) await all.click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(qty).toHaveValue('37');
+});
+
+test('Order export recovery respects a downgrade to view',async ({page})=>{
+  const b = await boot(page,initial(),{failExportMarker:true});
+  await page.locator('.order-cell').first().click();
+  const order = page.getByRole('dialog',{name:'Состав заказа'});
+  const file = page.waitForEvent('download');
+  await order.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
+  await file;
+  await expect(order.getByText(/Версия выгрузки не записалась в сеанс/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  b.changeRoleToView();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByRole('combobox',{name:'Порог считать',exact:true})).toBeDisabled();
+  await page.locator('.order-cell').first().click();
+  await expect(page.getByRole('dialog',{name:'Состав заказа'}).getByText('Заказ доступен только для просмотра.',{exact:true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  const retry = page.getByRole('button',{name:'Повторить запись отметки',exact:true});
+  await expect(retry).toBeDisabled();
+  await expect(page.getByText(/право редактирования/i)).toBeVisible();
+  expect((await currentWork(b)).value?.workspace.data.exportedOrders ?? []).toHaveLength(0);
+});
+
+test('the browser warns before a reload with an unprocessed invoice',async ({page})=>{
+  await boot(page,initial());
+  await goTo(page,'Счета');
+  await page.getByRole('checkbox',{name:/Выбрать заказ/}).check();
+  await page.getByLabel('Файл счёта поставщика').setInputFiles(book('draft-before-reload.xlsx', [
+    ['Код 1С', 'Артикул', 'Наименование', 'Кол-во', 'Ед.', 'Цена', 'Сумма'],
+    ['SKU1', 'A1', 'Товар для перемещения', 40, 'шт', 100,4000],
+  ]));
+  await expect(page.getByText('draft-before-reload.xlsx',{exact:true})).toBeVisible();
+  const willWarn = await page.evaluate(() => {
+    const event = new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(willWarn).toBe(true);
+  const warning = page.waitForEvent('dialog',{timeout:1800});
+  const reload = page.reload({ timeout: 3000 }).catch(() => undefined);
+  const dialog = await warning;
+  expect(dialog.type()).toBe('beforeunload');
+  await dialog.dismiss();
+  await expect(page.getByText('draft-before-reload.xlsx',{exact:true})).toBeVisible();
+  await reload;
+});
+
+test('AppBox receives an unsaved draft while invoice files only exist locally', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      AppBoxLifecycle: { register: () => () => undefined, setUiState: () => undefined },
+      AppBox: {
+        setDraftState({ dirty }: { dirty: boolean }) {
+          document.documentElement.dataset.invoiceDraft = String(dirty);
+        },
+      },
+    });
+  });
+  await boot(page, initial());
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-invoice-draft', 'false');
+  await beginInvoice(page, 40);
+  await expect(root).toHaveAttribute('data-invoice-draft', 'true', { timeout: 1500 });
+
+  await page.getByRole('button', { name: 'Показать источники', exact: true }).click();
+  await page.getByRole('button', { name: 'Снять выбор', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Снять выбор', exact: true }).click();
+  await expect(root).toHaveAttribute('data-invoice-draft', 'false');
+});
+
+test('retrying a downloaded CSV preserves the different export a colleague has already recorded', async ({ page }) => {
+  const state = initial();
+  const backend = await boot(page, state, { failExportMarker: true });
+  await page.locator('.order-cell').first().click();
+  const dialog = page.getByRole('dialog', { name: 'Состав заказа' });
+  const downloaded = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Скачать CSV заказа', exact: true }).click();
+  await downloaded;
+  await expect(dialog.getByText(/Версия выгрузки не записалась в сеанс/)).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const pendingTransfers = post(state);
+  const peer = { ...pendingTransfers, ...prepareOrderRecalculation(pendingTransfers).patch, workspaceRevision: 3 };
+  const newer = derive(peer).projection.orders[0]!;
+  expect(newer.lines[0]?.orderQty).toBe(35);
+  await backend.publish({
+    ...peer, exportedOrderIds: [newer.id],
+    // The later export was recorded on a computer whose clock was behind.
+    exportedOrders: [{ ...newer, exportedAt: new Date(Date.now() - 15 * 60_000).toISOString() }],
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('.order-cell').first()).toContainText('Выгружен');
+  await page.getByRole('button', { name: 'Повторить запись отметки', exact: true }).click();
+  await expect(page.getByText('Снимки заказов с более новой выгрузкой сохранены без изменений.', { exact: true })).toBeVisible();
+  expect((await currentWork(backend)).value?.workspace.data.exportedOrders?.[0]?.lines[0]?.orderQty).toBe(35);
 });

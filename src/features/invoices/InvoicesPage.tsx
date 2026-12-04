@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { InvoiceOrdersPausedError, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
+import { InvoiceSourceChangedError, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
 import { BrandIcon } from '../../components/BrandIcon';
 import { Dialog } from '../../components/Dialog';
 import { VirtualTable, type VirtualColumn } from '../../components/VirtualTable';
@@ -50,6 +50,17 @@ type InvoiceFile = { id: string; name: string } & (
 );
 type Comparison = InvoiceResult & { scope: string; fileVersion: string };
 
+type LoadedHistory = { id: string; revision: number; fileIds: ReadonlySet<string> };
+
+function documentRevision(record: InvoiceHistoryRecord | undefined): number {
+  const latest = lastInvoiceHistoryDocuments(record);
+  return record && latest ? record.revisions.lastIndexOf(latest) + 1 : 0;
+}
+
+function loadedHistoryFiles(record: InvoiceHistoryRecord, files: readonly InvoiceFile[]): LoadedHistory {
+  return { id: record.id, revision: documentRevision(record), fileIds: new Set(files.map(({ id }) => id)) };
+}
+
 async function readInvoiceFile(file: File, id: string, isCurrent: () => boolean): Promise<InvoiceFile | null> {
   const info = { id, name: file.name };
   let bytes: Uint8Array<ArrayBuffer> | undefined;
@@ -78,6 +89,7 @@ export type InvoiceDraftSelection = {
   orderIds: readonly string[];
   comparing: boolean;
   hasFiles: boolean;
+  hasUnsavedFiles: boolean;
 };
 
 export function InvoicesPage({
@@ -120,7 +132,7 @@ export function InvoicesPage({
   } | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyNotice, setHistoryNotice] = useState('');
-  const [loadedHistoryId, setLoadedHistoryId] = useState('');
+  const [loadedHistory, setLoadedHistory] = useState<LoadedHistory | null>(null);
   const [resume, setResume] = useState<InvoiceHistoryRecord | null>(null);
   const [inputsOpen, setInputsOpen] = useState(true);
   const resultHeading = useRef<HTMLHeadingElement>(null);
@@ -171,7 +183,8 @@ export function InvoicesPage({
   const confirmations = useMemo(() => invoiceHistoryConfirmations(activeRecord), [activeRecord]);
   const closed = activeRecord?.revisions.at(-1)?.kind === 'closed';
   const hasArchivedFiles = Boolean(lastInvoiceHistoryDocuments(activeRecord)?.documents.length);
-  const pendingArchivedFiles = hasArchivedFiles && loadedHistoryId !== historyId;
+  const pendingArchivedFiles = hasArchivedFiles &&
+    (loadedHistory?.id !== historyId || loadedHistory.revision !== documentRevision(activeRecord));
   const stockStatus = useMemo(() => new Map(currentDemand.map((line) => [
     stockKey(line.branch, line.skuCode), line.purchaseStatus,
   ])), [currentDemand]);
@@ -277,15 +290,18 @@ export function InvoicesPage({
       setActionError('Исходный состав заказа недоступен. Сохранённые счета и итоги можно скачать из истории.');
       return;
     }
+    const previousArchiveIds = loadedHistory?.fileIds;
     try {
       const current = ++fileSequence.current;
       const archivedFiles = (lastInvoiceHistoryDocuments(resume)?.documents ?? []).map((file, index) =>
         openArchivedInvoiceFile(file, `${current}:${index}`));
       setFiles((existing) => [...archivedFiles, ...existing.filter((file) =>
-        file.status === 'failed' || !archivedFiles.some((archived) => sameInvoiceBytes(archived.bytes, file.bytes)))]);
-      setLoadedHistoryId(resume.id);
+        !previousArchiveIds?.has(file.id) &&
+        (file.status === 'failed' || !archivedFiles.some((archived) => sameInvoiceBytes(archived.bytes, file.bytes))))]);
+      setLoadedHistory(loadedHistoryFiles(resume, archivedFiles));
     } catch {
-      setLoadedHistoryId(resume.id);
+      setFiles((existing) => existing.filter(({ id }) => !previousArchiveIds?.has(id)));
+      setLoadedHistory(loadedHistoryFiles(resume, []));
       setActionError('Не удалось открыть сохранённые счета. Скачайте их из истории и загрузите полный комплект вручную.');
     }
   }, [resume, sourceId, loading, completeSelection]);
@@ -313,17 +329,25 @@ export function InvoicesPage({
     onDirtyChange?.(hasEdits);
     return () => onDirtyChange?.(false);
   }, [hasEdits, onDirtyChange]);
+  const hasUnsavedFiles = reading || files.some(({ id }) => !loadedHistory?.fileIds.has(id)) ||
+    (loadedHistory !== null && loadedHistory.fileIds.size > files.length);
+  const warnOnReload = hasEdits || hasUnsavedFiles;
   useEffect(() => {
-    if (!hasEdits) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    if (!warnOnReload) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [hasEdits]);
+  }, [warnOnReload]);
 
   useLayoutEffect(() => {
-    onDraftSelection?.({ sourceId, orderIds: selectedIds, comparing: view === 'compare', hasFiles: reading || files.length > 0 });
-    return () => onDraftSelection?.(null);
-  }, [sourceId, selectedIds, view, reading, files.length, onDraftSelection]);
+    onDraftSelection?.({
+      sourceId, orderIds: selectedIds, comparing: view === 'compare', hasFiles: reading || files.length > 0, hasUnsavedFiles,
+    });
+  }, [sourceId, selectedIds, view, reading, files.length, hasUnsavedFiles, onDraftSelection]);
+  useLayoutEffect(() => () => onDraftSelection?.(null), [onDraftSelection]);
 
   const normalizedOrderQuery = orderQuery.trim().toLocaleLowerCase('ru-RU');
   const visibleOrders = orders.filter((order) => {
@@ -358,7 +382,7 @@ export function InvoicesPage({
     setFiles([]);
     setReading(false);
     setDuplicateCount(0);
-    setLoadedHistoryId('');
+    setLoadedHistory(null);
   }
 
   function withConfirmation(message: string, label: string, run: () => void) {
@@ -388,6 +412,7 @@ export function InvoicesPage({
   }
 
   function changeSelection(ids: string[], clear = false) {
+    if (!clear && ids.length === selectedSet.size && ids.every((id) => selectedSet.has(id))) return;
     const removesOrders = ids.length === 0;
     (removesOrders ? discardInvoiceDraft : withConfirmation)(
       removesOrders ? 'Выбранные заказы, счета и ручные правки будут удалены из черновика.'
@@ -482,7 +507,7 @@ export function InvoicesPage({
         });
       } catch (failure) {
         if (isCurrent()) {
-          if (!(failure instanceof InvoiceOrdersPausedError)) setInvalidated(true);
+          if (failure instanceof InvoiceSourceChangedError) setInvalidated(true);
           setActionError(
             failure instanceof Error ? failure.message : 'Не удалось проверить актуальность рабочего сеанса.',
           );
@@ -598,8 +623,9 @@ export function InvoicesPage({
         positions: closingGroups.flatMap(({ lines }) => lines.filter(({ key }) => selected.has(key))
           .map(({ key, stockStatus }) => ({ key, stockStatus }))),
       };
-      setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0, historyWorkspace));
-      setLoadedHistoryId(historyId);
+      const record = makeHistoryRecord(event);
+      setRecords(await appendInvoiceHistory(record, activeRecord?.revisions.length ?? 0, historyWorkspace));
+      setLoadedHistory(loadedHistoryFiles(record, readyFiles));
       setClosing(null);
       setHistoryNotice('Подтверждённые отказы сохранены. Завершите сверку после получения всех счетов.');
     } catch (failure) {
@@ -635,8 +661,9 @@ export function InvoicesPage({
         documents: readyFiles.map(archiveInvoiceFile),
         orders: buildHistoryOrders(closing.orders, closingGroups, decisions, at, saved?.orders, confirmations),
       };
-      setRecords(await appendInvoiceHistory(makeHistoryRecord(event), activeRecord?.revisions.length ?? 0, historyWorkspace));
-      setLoadedHistoryId(historyId);
+      const record = makeHistoryRecord(event);
+      setRecords(await appendInvoiceHistory(record, activeRecord?.revisions.length ?? 0, historyWorkspace));
+      setLoadedHistory(loadedHistoryFiles(record, readyFiles));
       setClosing(null);
       setHistoryNotice('Итог сверки сохранён в истории.');
     } catch (failure) {
@@ -963,7 +990,9 @@ export function InvoicesPage({
           onClick={() => void reopenHistory()}>Переоткрыть сверку</Button>}
       </Alert>}
       {!closed && pendingArchivedFiles && activeRecord && <Alert>
-        В истории есть счета по выбранным заказам.{' '}
+        {loadedHistory?.id === historyId
+          ? 'В истории обновился комплект счетов. Загрузите его перед сохранением итога.'
+          : 'В истории есть счета по выбранным заказам.'}{' '}
         <Button className="secondary" disabled={reading || Boolean(action) || historyBusy}
           onClick={() => setResume(activeRecord)}>Загрузить сохранённые счета</Button>
       </Alert>}
@@ -979,7 +1008,7 @@ export function InvoicesPage({
           }))}
           supplier={supplier!}
           fileName={readyFiles.length === 1 ? readyFiles[0]!.name : `Счетов: ${fmtQty(readyFiles.length)}`}
-          incomplete={incomplete}
+          incomplete={incomplete || (!closed && pendingArchivedFiles)}
           action={action}
           runVerified={runVerified}
           onChange={(changes) => {
