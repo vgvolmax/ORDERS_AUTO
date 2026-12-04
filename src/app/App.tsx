@@ -60,17 +60,23 @@ export function App() {
   } | null>(null);
   const invoiceDirty = useRef(false);
   const invoiceSelection = useRef<InvoiceDraftSelection | null>(null);
-  const rememberInvoiceSelection = useCallback((selection: InvoiceDraftSelection | null) => {
-    invoiceSelection.current = selection;
-  }, []);
-  const [pendingOrderExports, setPendingOrderExports] = useState(() => new Map<string, OrderExportRecord>());
-  const markInvoiceDirty = useCallback((dirty: boolean) => {
-    invoiceDirty.current = dirty;
+  const reportInvoiceDraft = useCallback(() => {
+    const dirty = invoiceDirty.current || invoiceSelection.current?.hasUnsavedFiles;
     shared?.saves.setDraft('invoice', dirty ? () => {
       invoiceDirty.current = false;
+      invoiceSelection.current = null;
       setInvoiceContext((current) => current && { ...current, sequence: current.sequence + 1 });
     } : undefined);
   }, [shared]);
+  const rememberInvoiceSelection = useCallback((selection: InvoiceDraftSelection | null) => {
+    invoiceSelection.current = selection;
+    reportInvoiceDraft();
+  }, [reportInvoiceDraft]);
+  const markInvoiceDirty = useCallback((dirty: boolean) => {
+    invoiceDirty.current = dirty;
+    reportInvoiceDraft();
+  }, [reportInvoiceDraft]);
+  const [pendingOrderExports, setPendingOrderExports] = useState(() => new Map<string, OrderExportRecord>());
   const session = useRef<ReturnType<typeof createWorkspaceSession> | null>(
     null,
   );

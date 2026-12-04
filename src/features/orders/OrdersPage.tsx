@@ -2,7 +2,7 @@ import {
   activeTransferPosting, ordersNeedRecalculation, postingStatusMessage, recalculateMessage, unappliedTransferMessage,
 } from '../../domain/transferPosting';
 import { moneySum } from '../../domain/money';
-import type { OrderLine } from '../../domain/types';
+import type { Order, OrderLine } from '../../domain/types';
 import { WorkspaceConflictError } from '../../domain/workspace';
 import { useMemo, useRef, useState } from 'react';
 import { orderToCsv } from '../../export/csv';
@@ -43,13 +43,24 @@ import { checkOrderLines, checkOrderReview } from './orderCollaboration';
 import { SupplierOrdersDrawer } from './SupplierOrdersDrawer';
 
 type ExportMode = 'ALL' | 'REVIEWED';
-export type OrderExportRecord = { orders: WorkflowOrder[]; allowBelowThreshold: boolean; time: string };
+export type OrderExportRecord = {
+  orders: WorkflowOrder[];
+  allowBelowThreshold: boolean;
+  time: string;
+  previousExports: ReadonlyMap<string, string | undefined>;
+};
 type Exclusion = { orderIds: string[]; skuCode: string; excluded: boolean };
 
 const staleExportMessage =
   'Рабочий сеанс изменился. Обновите страницу и повторите выгрузку.';
 
+const newerExportNotice = 'Снимки заказов с более новой выгрузкой сохранены без изменений.';
+
 class StaleOrderExportError extends Error {}
+
+function exportSnapshot(order: Order | undefined): string | undefined {
+  return order && JSON.stringify([order.exportedAt, orderToCsv(order)]);
+}
 
 const workflowDate = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'short',
@@ -194,9 +205,10 @@ export function OrdersPage({
   const exportRecovery = pendingExport && (
     <Alert tone="warning">
       Скачивание запущено. Версия выгрузки не записалась в сеанс.{' '}
-      <Button className="secondary" disabled={Boolean(busy || saving)} onClick={() => void retryExportRecord()}>
+      <Button className="secondary" disabled={Boolean(busy || saving || readOnly)} onClick={() => void retryExportRecord()}>
         Повторить запись отметки
       </Button>
+      {readOnly && <small> Для записи нужно право редактирования.</small>}
     </Alert>
   );
   const canOpenReconciliation = (order: WorkflowOrder) =>
@@ -223,7 +235,8 @@ export function OrdersPage({
     set({ toast: detail });
   }
 
-  const markExported = async ({ orders: exported, allowBelowThreshold, time }: OrderExportRecord) => {
+  const markExported = async ({ orders: exported, allowBelowThreshold, time, previousExports }: OrderExportRecord) => {
+    let skipped = 0;
     const payloads = new Map(exported.map((o) => [o.id, orderToCsv(o)]));
     const patch = (current: typeof state) => {
       if (
@@ -231,21 +244,30 @@ export function OrdersPage({
         current.snapshotId !== state.snapshotId
       )
         throw new StaleOrderExportError('Активный сеанс сменился. Отметка о выгрузке не записана.');
+      const snapshots = new Map((current.exportedOrders ?? []).map((order) => [order.id, order]));
+      const recorded = new Set<string>();
+      skipped = 0;
+      for (const { reviewed, manualEditCount, ...order } of exported) {
+        const previous = snapshots.get(order.id);
+        if (exportSnapshot(previous) !== previousExports.get(order.id)) {
+          // A delayed retry must preserve an export saved by another operator after this download began.
+          if (previous && orderToCsv(previous) === payloads.get(order.id)) recorded.add(order.id);
+          else skipped++;
+          continue;
+        }
+        snapshots.set(order.id, { ...order, exportedAt: time, lines: order.lines.filter((line) => line.orderQty > 0) });
+        recorded.add(order.id);
+      }
+      if (!recorded.size) return {};
       const ids = ordersNeedRecalculation(current.rebalance) ? [] : derive(current)
         .projection.orders.filter(
           (o) =>
-            payloads.has(o.id) &&
+            recorded.has(o.id) &&
             !hasHardBlocker(o) &&
             (!o.belowThreshold || allowBelowThreshold) &&
             payloads.get(o.id) === orderToCsv(o),
         )
         .map((o) => o.id);
-      const snapshots = new Map((current.exportedOrders ?? []).map((order) => [order.id, order]));
-      for (const { reviewed, manualEditCount, ...order } of exported) {
-        const previous = snapshots.get(order.id);
-        if (!previous?.exportedAt || previous.exportedAt <= time)
-          snapshots.set(order.id, { ...order, exportedAt: time, lines: order.lines.filter((line) => line.orderQty > 0) });
-      }
       return {
         exportedOrderIds: [...new Set([...current.exportedOrderIds, ...ids])],
         exportedOrders: [...snapshots.values()],
@@ -253,13 +275,17 @@ export function OrdersPage({
     };
     if (commit) await commit(patch);
     else set(patch);
+    return skipped;
   };
 
   async function recordDownload(orders: WorkflowOrder[], success: string, allowBelowThreshold = false) {
-    const record = { orders, allowBelowThreshold, time: new Date().toISOString() };
+    const record = {
+      orders, allowBelowThreshold, time: new Date().toISOString(),
+      previousExports: new Map(orders.map(({ id }) => [id, exportSnapshot(savedExports.get(id))])),
+    };
     try {
-      await markExported(record);
-      set({ toast: success });
+      const skipped = await markExported(record);
+      set({ toast: skipped ? `${success} ${newerExportNotice}` : success });
     } catch {
       setPendingExport(record);
       set({ toast: 'Скачивание запущено. Не удалось записать версию выгрузки.' });
@@ -267,12 +293,12 @@ export function OrdersPage({
   }
 
   async function retryExportRecord() {
-    if (!pendingExport || busy || saving) return;
+    if (!pendingExport || busy || saving || readOnly) return;
     setBusy('Запись отметки…');
     try {
-      await markExported(pendingExport);
+      const skipped = await markExported(pendingExport);
       setPendingExport(null);
-      set({ toast: 'Версия выгрузки сохранена.' });
+      set({ toast: skipped ? newerExportNotice : 'Версия выгрузки сохранена.' });
     } catch {
       set({ toast: 'Версия выгрузки ещё не записана. Повторите попытку.' });
     } finally {

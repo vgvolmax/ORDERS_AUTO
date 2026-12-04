@@ -7,6 +7,7 @@ import type { RebalanceWorkspace } from '../domain/workspace';
 export type InvoiceOrder = WorkflowOrder & { exported: boolean; archivedBasis?: 'export' | 'session' };
 
 export class InvoiceOrdersPausedError extends Error {}
+export class InvoiceSourceChangedError extends Error {}
 
 export type InvoiceOrderBasis = 'preferred' | 'current';
 

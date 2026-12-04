@@ -4,6 +4,7 @@ import { InvoicesPage } from '../../src/features/invoices/InvoicesPage';
 import * as invoiceHistory from '../../src/persistence/invoiceHistory';
 import { historyOrderKey, type InvoiceHistoryRecord } from '../../src/domain/invoiceHistory';
 import type { WorkflowOrder } from '../../src/app/selectors';
+import { InvoiceSourceChangedError } from '../../src/app/invoiceOrders';
 
 const { source, verifySource, save, parseInvoiceWorkbook } = vi.hoisted(() => ({
   source: { orders: [] as (WorkflowOrder & { exported: boolean })[], skuCodes: [] as string[] },
@@ -182,7 +183,7 @@ describe('InvoicesPage', () => {
     render(<InvoicesPage initialOrderIds={['a']} />);
     selectFile();
     await compare();
-    verifySource.mockRejectedValueOnce(new Error('Сеанс изменился.'));
+    verifySource.mockRejectedValueOnce(new InvoiceSourceChangedError('Сеанс изменился.'));
     fireEvent.click(screen.getByRole('button', { name: 'Скачать результат CSV' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Сеанс изменился.');
     expect(screen.queryByRole('heading', { name: 'Результат сверки' })).not.toBeInTheDocument();

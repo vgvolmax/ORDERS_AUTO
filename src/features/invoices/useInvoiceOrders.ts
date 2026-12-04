@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { derive } from '../../app/selectors';
 import { useStore } from '../../app/appStore';
 import {
-  InvoiceOrdersPausedError, selectArchivedInvoiceOrders, selectInvoiceOrders, transfersBeingSaved,
+  InvoiceOrdersPausedError, InvoiceSourceChangedError, selectArchivedInvoiceOrders, selectInvoiceOrders, transfersBeingSaved,
   type InvoiceOrder, type InvoiceOrderBasis,
 } from '../../app/invoiceOrders';
 import { attachSupplierCatalog } from '../../app/catalogSession';
@@ -100,7 +100,7 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     historyError,
     verifySource: async (check?: true | CheckOrders) => {
       if (state.catalog && (await loadSupplierCatalog())?.revision !== state.catalog.revision) {
-        throw new Error('Справочник изменился. Обновите страницу и повторите сверку.');
+        throw new InvoiceSourceChangedError('Справочник изменился. Обновите страницу и повторите сверку.');
       }
       if (archiveId && check !== true) return;
       const active = await readActiveWorkspaceRevision();
@@ -118,7 +118,7 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
           }
         }
       }
-      throw new Error('Сеанс изменился. Обновите страницу и выберите заказы заново.');
+      throw new InvoiceSourceChangedError('Сеанс изменился. Обновите страницу и выберите заказы заново.');
     },
   };
 }
