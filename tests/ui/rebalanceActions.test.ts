@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createInitialState } from '../../src/app/initialState';
 import { createWorkspaceSession, stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import {
@@ -132,6 +132,24 @@ describe('durable accepted transfer app commands', () => {
     expect(second.getState().rebalance.transferPosting).toBeUndefined();
     expect(second.getState().rebalance.accepted).toHaveLength(1);
     expect(ordersNeedRecalculation(second.getState().rebalance)).toBe(true);
+  });
+
+  it('renews a lease that expired while the initial document write was being prepared', async () => {
+    const initial = state();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const revisions: number[] = [];
+    try {
+      const session = createWorkspaceSession({ initial, publish() {}, save: async (w) => {
+        revisions.push(w.revision);
+        if (revisions.length === 1) clock.mockReturnValue(130000);
+      } });
+      await session.postTransfers(initial.workspaceRevision, (s) => prepareAcceptedChange(s, {
+        kind: 'accept', expectedRevision: 0, ids: [s.rebalance.proposal!.transfers[0]!.sourceLineId],
+      }).patch);
+      expect(revisions).toHaveLength(3);
+      expect(session.getState().rebalance.accepted).toHaveLength(1);
+      expect(session.getState().rebalance.transferPosting).toBeUndefined();
+    } finally { clock.mockRestore(); }
   });
 
   it('releases a failed posting and can replace a lock left by a closed tab', async () => {

@@ -160,3 +160,22 @@ it('previews an advisory warning, enforces the physical limit and preserves an u
   fireEvent.click(saveButton());
   await waitFor(() => expect(save).toHaveBeenLastCalledWith(props.accepted[0]!.sourceLineId, 16));
 });
+
+it('lets a viewer download the posted rows from results while keeping business changes disabled', () => {
+  const props = resultsProps();
+  const workbook = vi.fn();
+  render(<ResultsTable {...props} readOnly onExportWorkbook={workbook} />);
+  expect(screen.getByRole('checkbox', { name: 'Выбрать видимые предложения' })).toBeDisabled();
+  fireEvent.click(donorA());
+  const drawer = within(screen.getByRole('dialog', { name: 'Состав перемещения' }));
+  const csv = drawer.getByRole('button', { name: 'Скачать CSV принятых позиций (1)' });
+  const excel = drawer.getByRole('button', { name: 'Скачать Excel принятых позиций (1)' });
+  expect(csv).toBeEnabled();
+  expect(excel).toBeEnabled();
+  fireEvent.click(csv);
+  fireEvent.click(excel);
+  expect(props.onExport).toHaveBeenCalledOnce();
+  expect(workbook).toHaveBeenCalledOnce();
+  expect(drawer.getByRole('button', { name: 'Отклонить' })).toBeDisabled();
+  expect(drawer.queryByRole('button', { name: /Отменить проведение/ })).toBeNull();
+});

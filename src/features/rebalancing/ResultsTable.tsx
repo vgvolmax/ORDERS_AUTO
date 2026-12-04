@@ -26,6 +26,7 @@ export function ResultsTable({
   quantityDetails,
   stale,
   busy,
+  readOnly = false,
   acceptingDisabled = false,
   error = '',
   acceptanceCompleted = 0,
@@ -46,6 +47,7 @@ export function ResultsTable({
   quantityDetails?: ReadTransferQuantity | undefined;
   stale: boolean;
   busy: boolean;
+  readOnly?: boolean;
   acceptingDisabled?: boolean;
   error?: string;
   acceptanceCompleted?: number;
@@ -195,13 +197,13 @@ export function ResultsTable({
           </small>
         )}
         {hiddenSelectedCount > 0 && (
-          <Button disabled={!visibleSelectedIds.length || stale || busy}
+          <Button disabled={!visibleSelectedIds.length || stale || busy || readOnly}
             onClick={() => onAccept(visibleSelectedIds)}>
             Провести выбранные по фильтру ({visibleSelectedIds.length})
           </Button>
         )}
         <Button className={hiddenSelectedCount ? 'secondary' : ''}
-          disabled={!selectedIds.length || stale || busy}
+          disabled={!selectedIds.length || stale || busy || readOnly}
           onClick={() => onAccept(selectedIds, hiddenSelectedCount)}
         >
           {hiddenSelectedCount
@@ -217,7 +219,7 @@ export function ResultsTable({
               type="checkbox"
               aria-label="Выбрать видимые предложения"
               checked={eligible.length > 0 && eligible.every((l) => l.selected)}
-              disabled={!eligible.length || stale || busy}
+              disabled={!eligible.length || stale || busy || readOnly}
               onChange={(e) =>
                 onSelection(
                   e.target.checked
@@ -385,14 +387,14 @@ export function ResultsTable({
           selected={selectedIds}
           onSelection={onSelection}
           onReject={onReject}
-          onRevoke={onRevoke}
-          onRevokeMany={onRevokeMany}
+          onRevoke={readOnly ? undefined : onRevoke}
+          onRevokeMany={readOnly ? undefined : onRevokeMany}
           onAccept={onAccept}
           onExport={() => onExport(opened.id)}
           onExportWorkbook={
             onExportWorkbook ? () => onExportWorkbook(opened.id) : undefined
           }
-          onEditQuantity={onEditQuantity}
+          onEditQuantity={readOnly ? undefined : onEditQuantity}
           quantityDetails={quantityDetails}
           directionsBySku={directionsBySku}
           exportCount={
@@ -401,6 +403,7 @@ export function ResultsTable({
               ?.lines.filter((line) => line.decision === 'ACCEPTED').length ?? 0
           }
           onClose={() => setOpenedDocument(null)}
+          readOnly={readOnly}
           stale={stale}
           busy={busy}
           saving={acceptingDisabled}

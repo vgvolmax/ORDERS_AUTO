@@ -317,6 +317,13 @@ export function createWorkspaceSession({
           },
         }, state);
         try {
+          // A large document may finish preparing the first write after its lease
+          // has elapsed. Renew against that exact revision before applying the batch.
+          if (!activeTransferPosting(state.rebalance)) {
+            await persist({ rebalance: { ...state.rebalance,
+              transferPosting: { token, expiresAt: Date.now() + POSTING_TIMEOUT_MS },
+            } }, state);
+          }
           const update = patch(state);
           await persist({
             ...update,

@@ -238,14 +238,10 @@ export function App() {
         if (busy()) return;
         if (changed) {
           let deferred = true;
-          if (invoiceDirty.current) {
-            setRemoteChanged(true);
-            return;
-          }
           await owner.synchronize(async () => {
-            if (busy() || invoiceDirty.current) return null;
+            if (busy()) return null;
             const prepared = await shared.prepareSession();
-            if (busy() || invoiceDirty.current) return null;
+            if (busy()) return null;
             const next = stateFromRemote(prepared.session);
             const saved = owner.getState();
             if (next.workspaceId !== saved.workspaceId ||

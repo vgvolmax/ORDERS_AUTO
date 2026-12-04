@@ -32,6 +32,7 @@ export function TransferDrawer({
   exportCount,
   onClose,
   stale,
+  readOnly = false,
   busy,
   saving,
   error,
@@ -52,6 +53,7 @@ export function TransferDrawer({
   exportCount: number;
   onClose: () => void;
   stale: boolean;
+  readOnly?: boolean;
   busy: boolean;
   saving: boolean;
   error: string;
@@ -130,7 +132,7 @@ export function TransferDrawer({
   const acceptLabel = query.trim()
     ? `Провести выбранные по фильтру (${routeSelected.length})`
     : `Провести выбранные в перемещении (${routeSelected.length})`;
-  const disabled = stale || busy;
+  const disabled = stale || busy || readOnly;
   const summary = summarizeTransferDocuments([doc]);
   const selectedAmount = summarizeTransferDocuments([
     { ...doc, lines: eligible.filter((line) => line.selected) },
@@ -437,7 +439,7 @@ export function TransferDrawer({
                     ) : (
                       <button
                         className="link"
-                        disabled={busy}
+                        disabled={busy || readOnly}
                         onClick={() => {
                           setQuantityDraft(l.id, undefined);
                           onReject(l.sourceLineId);

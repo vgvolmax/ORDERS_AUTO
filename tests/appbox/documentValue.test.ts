@@ -1,12 +1,16 @@
 /* @vitest-environment node */
 import { describe, expect, it, test } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import {
   payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
   type Collection, type SeedRecord, type WorkingDocumentBridge,
 } from '../../src/appbox/documentValue';
 import { OrdersDocument } from '../../src/appbox/ordersDocument';
 import { createInitialState } from '../../src/app/initialState';
-import { workspaceFromState } from '../../src/app/workspaceSession';
+import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
+import { derive } from '../../src/app/selectors';
+import { stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import { createAutosaveLifecycle } from '../../src/appbox/autosaveLifecycle';
 import { type SharedSupplierCatalog } from '../../src/domain/sharedSupplierCatalog';
 
@@ -472,7 +476,7 @@ test('reopens an existing report with a legacy file hash and uses a content key 
   expect(created[1]).toBe(created[0]);
 });
 
-it('opens legacy data and writes a transfer batch without rewriting its report or plan', async () => {
+it('publishes the ledger and the lock atomically in a workspace readable after rollback', async () => {
   const doc = memoryDocument();
   doc.state.linked = false;
   const bridge = new OrdersDocument(doc.api);
@@ -493,6 +497,9 @@ it('opens legacy data and writes a transfer batch without rewriting its report o
     sections: [string, string[]][];
   };
   const relativeIds = new Map(header().sections);
+  // A rollback opens the literal workspace field with the released schema-1 reader.
+  expect((await readPayload<{ workspace: typeof old }>(doc.api, 'work')).value?.workspace)
+    .toMatchObject({ schemaVersion: 1, revision: 100, data: { rebalance: { acceptedRevision: 0 } } });
   expect((await bridge.load()).workspace?.data.rebalance.transferPosting?.token).toBe('posting');
   doc.commands.length = 0;
   doc.reads.length = 0;
@@ -517,11 +524,142 @@ it('opens legacy data and writes a transfer batch without rewriting its report o
   expect(doc.reads.filter(({ collection }) => collection === 'work').length).toBeLessThanOrEqual(4);
   expect(doc.reads.every(({ limit }) => limit === 1)).toBe(true);
   const newIds = new Map(header().sections);
-  for (const section of ['workspace', 'transferPlan', 'files']) {
-    expect(newIds.get(section)).toEqual(relativeIds.get(section));
-    expect(doc.commands.some(({ recordId }) => relativeIds.get(section)?.includes(recordId))).toBe(false);
-  }
+  expect(newIds.get('files')).toEqual(relativeIds.get('files'));
+  expect(doc.commands.some(({ recordId }) => relativeIds.get('files')?.includes(recordId))).toBe(false);
   expect((await new OrdersDocument(doc.api).load()).workspace).toMatchObject({
     revision: 101, data: { rebalance: { acceptedRevision: 1, ordersApplied: { revision: 0 } } },
   });
+});
+
+it('retains the unchanged report blocks when an edit shifts both ends of a legacy workspace', async () => {
+  const doc = memoryDocument();
+  doc.state.linked = false;
+  const old = workspaceFromState(createInitialState({ workspaceId: 'doc', workspaceRevision: 99 }));
+  old.data.minMax = { branches: [], branchStocks: [], skus: Array.from({ length: 4200 }, (_, i) => ({
+    code: String(i), name: 'Товар ' + crypto.randomUUID(), article: 'A' + i,
+    referencePrice: 100, reportedTotalStock: null,
+  })) };
+  const sample = createProposal(rebalanceAppState());
+  old.data.rebalance.proposal = { ...sample, transfers: Array.from({ length: 2400 }, (_, i) => ({
+    ...sample.transfers[0]!, sourceLineId: String(i), skuCode: String(i),
+  })) };
+  const initially = await seedPayload('work', { workspace: old, files: [], catalog: null, catalogSource: null });
+  doc.seed(initially);
+  const bridge = new OrdersDocument(doc.api);
+  await bridge.loadSession();
+  const next = { ...old, revision: 100, data: { ...old.data, rebalance: { ...old.data.rebalance,
+    transferPosting: { token: 'lock', expiresAt: Date.now() + 120_000 },
+  } } };
+  await bridge.save(next, 99, []);
+  const retired = doc.commands.filter(c => c.kind === 'delete');
+  expect(retired.length).toBeLessThan(5);
+  const legacy = (await readPayload<{ workspace: typeof old }>(doc.api, 'work')).value!.workspace;
+  expect(legacy.schemaVersion).toBe(1);
+  expect(legacy.data.minMax).toEqual(old.data.minMax);
+  expect(legacy.data.rebalance.proposal).toEqual(old.data.rebalance.proposal);
+});
+
+it('keeps pending decisions in Boost and exposes consistent manual quantities and approvals on rollback', async () => {
+  const doc = memoryDocument();
+  doc.state.linked = false;
+  const initial = rebalanceAppState();
+  initial.workspaceId = 'doc';
+  initial.workspaceRevision = 1;
+  initial.rebalance.proposal = createProposal(initial);
+  initial.edits = [{ skuCode: 'SKU1', branch: 'Получатель', qty: 44 }];
+  initial.reviewedOrderIds = derive(initial).projection.orders.map(order => order.id);
+  initial.exportedOrderIds = [...initial.reviewedOrderIds];
+  const old = workspaceFromState(initial);
+  doc.seed(await seedPayload('work', { workspace: old, files: [], catalog: null, catalogSource: null }));
+  const bridge = new OrdersDocument(doc.api);
+  await bridge.loadSession();
+  const { patch } = prepareAcceptedChange(initial, { kind: 'accept', expectedRevision: 0,
+    ids: [initial.rebalance.proposal.transfers[0]!.sourceLineId] });
+  await bridge.save(workspaceFromState({ ...initial, ...patch, workspaceRevision: 2 }), 1, []);
+  const current = (await bridge.load()).workspace!;
+  expect(current.data.edits).toEqual(initial.edits);
+  expect(current.data.reviewedOrderIds).toEqual(initial.reviewedOrderIds);
+  const oldBuild = await readPayload<{ workspace: typeof old }>(doc.api, 'work');
+  const rollback = oldBuild.value!.workspace;
+  expect(rollback.data.rebalance.accepted).toHaveLength(1);
+  expect(rollback.data.rebalance.ordersApplied).toBeUndefined();
+  expect(rollback.data.edits).toEqual([]);
+  expect(rollback.data.reviewedOrderIds).toEqual([]);
+  expect(rollback.data.exportedOrderIds).toEqual([]);
+  expect(derive(stateFromWorkspace(rollback)).projection.orders[0]?.totalQty).toBe(35);
+  await savePayload(doc.api, 'work', oldBuild, { workspace: { ...rollback, revision: 3 },
+    files: [], catalog: null, catalogSource: null });
+  const upgraded = (await bridge.load()).workspace!;
+  expect(upgraded.revision).toBe(3);
+  expect(upgraded.data.rebalance.ordersApplied).toBeUndefined();
+  expect(upgraded.data.edits).toEqual([]);
+});
+
+it('opens the intermediate split format and converts it on the next save', async () => {
+  const doc = memoryDocument();
+  doc.state.linked = false;
+  const old = workspaceFromState(createInitialState({ workspaceId: 'doc', workspaceRevision: 2 }));
+  const { revision, updatedAt, data, ...rest } = old;
+  const { rebalance, ...report } = data;
+  const { selectedLineIds, rejectedLineIds, accepted, acceptedRevision, ...transferPlan } = rebalance;
+  doc.seed(await seedPayload('work', { workspace: { ...rest, schemaVersion: 2, data: report },
+    transferPlan, transferSelection: { selectedLineIds, rejectedLineIds },
+    postedTransfers: { accepted, acceptedRevision }, workRevision: { revision, updatedAt },
+    files: [], catalog: null, catalogSource: null }));
+  const bridge = new OrdersDocument(doc.api);
+  const opened = (await bridge.loadSession()).workspace!;
+  expect(opened.data.rebalance.acceptedRevision).toBe(0);
+  await bridge.save({ ...opened, revision: 3 }, 2, []);
+  expect((await readPayload<{ workspace: typeof old }>(doc.api, 'work')).value?.workspace)
+    .toMatchObject({ schemaVersion: 1, revision: 3, data: { rebalance: { acceptedRevision: 0 } } });
+});
+
+it('resumes interrupted realignment below the document quota and leaves room for a released writer', async () => {
+  const doc = memoryDocument();
+  const old = { workspace: { revision: 99, report: randomBytes(6 * 1024 * 1024).toString('base64') },
+    files: randomBytes(7 * 1024 * 1024).toString('base64') };
+  doc.seed(await seedPayload('work', old));
+  const next = { ...old, workspace: { ...old.workspace, revision: 100 } };
+  let swaps = 0;
+  doc.state.fail = (cmd, phase) => {
+    if (phase === 'before' && cmd.recordId === payloadHeaderId && ++swaps === 2)
+      throw problem(403, 'WRITE_INTERRUPTED');
+  };
+  await expect(savePayload(doc.api, 'work', await readPayload(doc.api, 'work'), next))
+    .rejects.toThrow('WRITE_INTERRUPTED');
+  const interrupted = await readPayload<typeof old>(doc.api, 'work');
+  expect(interrupted.value?.workspace).toEqual(old.workspace);
+  doc.state.fail = undefined;
+  await savePayload(doc.api, 'work', interrupted, next);
+  const reopened = await readPayload<typeof old>(doc.api, 'work');
+  expect(reopened.value).toEqual(next);
+  // seedPayload uses the same fixed grid as the old writer. A subsequent
+  // revision of the same width must only need a header and one new data block.
+  const stored = new Set(reopened.records.map(row => row.values.payload));
+  const rollback = await seedPayload('work', { ...next, workspace: { ...next.workspace, revision: 101 } });
+  expect(rollback.filter(row => !stored.has(row.values.payload))).toHaveLength(2);
+}, 30_000);
+
+it('restores the applied ledger in order when one posted movement was revoked', async () => {
+  const doc = memoryDocument();
+  doc.state.linked = false;
+  const s = rebalanceAppState();
+  s.workspaceId = 'doc';
+  s.workspaceRevision = 1;
+  s.rebalance.proposal = createProposal(s);
+  Object.assign(s, prepareAcceptedChange(s, { kind: 'accept', expectedRevision: 0,
+    ids: s.rebalance.proposal.transfers.map(row => row.sourceLineId) }).patch);
+  const applied = s.rebalance.accepted;
+  s.rebalance.ordersApplied = { revision: s.rebalance.acceptedRevision };
+  const old = workspaceFromState(s);
+  doc.seed(await seedPayload('work', { workspace: old, files: [], catalog: null, catalogSource: null }));
+  const bridge = new OrdersDocument(doc.api);
+  await bridge.loadSession();
+  const { patch } = prepareAcceptedChange(s, { kind: 'revoke', expectedRevision: 1, ids: [applied[0]!.transferId] });
+  await bridge.save(workspaceFromState({ ...s, ...patch, workspaceRevision: 2 }), 1, []);
+  const raw = await readPayload<{ transferWorkflow: { appliedRows: unknown[] } }>(doc.api, 'work');
+  expect(raw.value!.transferWorkflow.appliedRows).toEqual([applied[0], 0]);
+  const reopened = (await bridge.load()).workspace!.data.rebalance;
+  expect(reopened.ordersApplied!.transfers).toEqual(applied);
+  expect(reopened.accepted).toEqual([applied[1]]);
 });

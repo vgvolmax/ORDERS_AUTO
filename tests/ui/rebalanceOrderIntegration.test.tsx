@@ -140,3 +140,14 @@ it('shows posted time and gates review and export until one explicit recalculati
   expect(within(status).queryByRole('button', { name: 'Пересчитать заказы' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /ZIP по всей сети/ })).toBeEnabled();
 });
+
+it('displays the latest known posting from a legacy ledger without inventing a recalculation time', () => {
+  const state = accepted();
+  const acceptedAt = state.rebalance.accepted[0]!.acceptedAt;
+  state.rebalance = { ...state.rebalance, postedAt: undefined, ordersApplied: undefined };
+  renderWithStore(<OrdersPage />, state);
+  const status = screen.getByLabelText('Перемещения в заказах');
+  expect(status).toHaveTextContent('Последнее известное проведение');
+  expect(status.querySelector('time')).toHaveAttribute('datetime', acceptedAt);
+  expect(status).toHaveTextContent('Последний пересчёт заказов · —');
+});

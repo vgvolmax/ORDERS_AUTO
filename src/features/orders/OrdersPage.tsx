@@ -83,6 +83,15 @@ export function OrdersPage({
   const readOnly = shared?.sessionEditable === false || shared?.editable === false;
   const orderActionsDisabled = Boolean(saving || staleOrders || readOnly);
   const { postedAt, ordersApplied } = state.rebalance;
+  const lastAcceptedAt = useMemo(() => {
+    if (postedAt) return postedAt;
+    let latest = -Infinity;
+    for (const { acceptedAt } of state.rebalance.accepted) {
+      const time = Date.parse(acceptedAt);
+      if (time > latest) latest = time;
+    }
+    return Number.isFinite(latest) ? new Date(latest).toISOString() : undefined;
+  }, [postedAt, state.rebalance.accepted]);
   const derived = useDerivedState(state);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedSupplier, setSelectedSupplier] = useState<string | null>(null);
@@ -538,7 +547,7 @@ export function OrdersPage({
         <div role="status">
           <strong>{staleOrders ? 'Есть новые перемещения' : 'Все проведённые перемещения учтены'}</strong>
           <div className="order-transfer-dates">
-            <span>Последнее проведение · {workflowTime(postedAt)}</span>
+            <span>{!postedAt && lastAcceptedAt ? 'Последнее известное проведение' : 'Последнее проведение'} · {workflowTime(lastAcceptedAt)}</span>
             <span>Последний пересчёт заказов · {workflowTime(ordersApplied?.at)}</span>
           </div>
           {staleOrders && <small>Показан предыдущий расчёт. Для проверки и выгрузки пересчитайте заказы.</small>}

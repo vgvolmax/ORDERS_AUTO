@@ -715,7 +715,7 @@ export function RebalancingPage() {
         id="rebalance-panel"
         aria-labelledby={`rebalance-tab-${tab}`}
       >
-        <fieldset className="workspace-controls" disabled={busy || (posting && (tab === 'routes' || tab === 'conditions'))}>
+        <fieldset className="workspace-controls" disabled={busy || ((posting || readOnly) && (tab === 'routes' || tab === 'conditions'))}>
           {tab === 'routes' && (
             <RoutesMatrix
               registry={registryDraft}
@@ -735,9 +735,9 @@ export function RebalancingPage() {
               documents={acceptedDocuments}
               filters={acceptedFilters}
               onFilters={changeAcceptedFilters}
-              onRevoke={(ids, hiddenLines) => open('revoke', ids, hiddenLines)}
+              onRevoke={readOnly ? undefined : (ids, hiddenLines) => open('revoke', ids, hiddenLines)}
               busy={busy || posting}
-              saving={Boolean(saving || readOnly)}
+              saving={Boolean(saving)}
               error={confirmation ? '' : error}
               onExport={acceptedWorkbook}
               onExportCsv={acceptedCsv}
@@ -807,8 +807,9 @@ export function RebalancingPage() {
                     onEditQuantity={editQuantity}
                     quantityDetails={quantityDetails}
                     stale={stale}
-                    busy={busy || posting || readOnly}
-                    acceptingDisabled={Boolean(saving || readOnly)}
+                    busy={busy || posting}
+                    readOnly={readOnly}
+                    acceptingDisabled={Boolean(saving)}
                     error={confirmation ? '' : error}
                   />
                 </>

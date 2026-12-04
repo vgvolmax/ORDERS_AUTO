@@ -1,5 +1,7 @@
 // Working Document field mutations use a revision check. A small header publishes a complete
 // immutable generation in one mutation, even when the value spans many AppBox records.
+import { blockBytes, rawLength, workspacePieces, type Block } from './workspaceBlocks';
+
 export type Collection = 'work' | 'catalog' | 'invoices';
 
 export interface DocSummary {
@@ -87,7 +89,7 @@ export interface WorkingDocumentBridge extends WorkingDocumentStore {
 
 export const payloadHeaderId = '00000000-0000-4000-8000-000000000001';
 const format = 'orders-auto-gzip-blocks-1';
-const blockBytes = 36 * 1024;
+
 const maxFieldLength = 50_000;
 const maxFieldBytes = 64 * 1024;
 const maxDocumentBytes = 20 * 1024 * 1024;
@@ -188,6 +190,25 @@ async function decompress(payload: string): Promise<Uint8Array[]> {
   }
 }
 
+// Keep decoded immutable records for incremental reads and for reusing a block
+// at a different byte offset (for instance when revision 99 changes to 100).
+const decodedBlocks = new WeakMap<PayloadRow, Uint8Array>();
+async function blockBytesOf(row: PayloadRow) {
+  const cached = decodedBlocks.get(row);
+  if (cached) return cached;
+  const parts = await decompress(row.values.payload);
+  const bytes = parts.length === 1 ? parts[0]! : new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  if (parts.length > 1) {
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+  }
+  decodedBlocks.set(row, bytes);
+  return bytes;
+}
+
 type DecodedSections = Map<string | null, { ids: string[]; json: string }>;
 const decodedSections = new WeakMap<object, DecodedSections>();
 
@@ -195,8 +216,8 @@ async function decode<T>(
   records: readonly PayloadRow[], fields?: readonly string[], sectionsRead?: DecodedSections,
   previous?: DecodedSections,
 ): Promise<T | null> {
-  const rows = new Map(records.map(({ id, values }) => [id, values.payload]));
-  const payload = rows.get(payloadHeaderId);
+  const rows = new Map(records.map(row => [row.id, row]));
+  const payload = rows.get(payloadHeaderId)?.values.payload;
   if (payload === undefined) return null;
   try {
     const { sections } = parseHeader(payload);
@@ -213,7 +234,11 @@ async function decode<T>(
         for (const id of ids) {
           const block = rows.get(id);
           if (block === undefined) throw corrupt();
-          for (const part of await decompress(block)) parts.push(reader.decode(part, { stream: true }));
+          if (name === 'workspace' || name === 'transferPlan' || name === 'postedTransfers') {
+            parts.push(reader.decode(await blockBytesOf(block), { stream: true }));
+          } else {
+            for (const part of await decompress(block.values.payload)) parts.push(reader.decode(part, { stream: true }));
+          }
         }
         parts.push(reader.decode());
         json = parts.join('');
@@ -268,31 +293,53 @@ function serializedSections(value: unknown): Array<[string | null, string]> {
 async function prepare(
   collection: Collection, value: unknown, current: readonly WorkingRecord[] = [],
   previous?: { header: Header; sections: DecodedSections | undefined },
+  fixedWorkspace = false,
 ) {
   const byPayload = new Map(current.map(({ id, values }) => [values.payload, id]));
   const staged: SeedRecord[] = [];
   const sections: Section[] = [];
   const previousIds = new Map(previous?.header.sections);
+  const records = new Map(current.map(row => [row.id, row]));
   for (const [name, json] of serializedSections(value)) {
     const savedIds = previousIds.get(name);
-    if (savedIds && previous?.sections?.get(name)?.json === json) {
+    if (savedIds && !(fixedWorkspace && name === 'workspace') && previous?.sections?.get(name)?.json === json) {
       sections.push([name, savedIds]);
       continue;
     }
     const bytes = encoder.encode(json);
     const ids: string[] = [];
-    for (let offset = 0; offset < bytes.length; offset += blockBytes) {
-      const payload = await compress(bytes.slice(offset, offset + blockBytes));
-      let id = byPayload.get(payload);
-      if (!id) {
-        id = crypto.randomUUID();
-        byPayload.set(payload, id);
-        staged.push({ collection, recordId: id, values: { payload } });
+    const previousBody = !fixedWorkspace && collection === 'work' && name === 'workspace'
+      ? new Set([...(savedIds ?? []), ...(previousIds.get('transferPlan') ?? []),
+        ...(previousIds.get('postedTransfers') ?? [])]) : null;
+    const candidates: Block[] = [];
+    for (const id of previousBody ?? []) {
+      const row = records.get(id);
+      const saved = row && decodedBlocks.get(row);
+      if (saved) candidates.push({ id, bytes: saved });
+    }
+    const pieces = candidates.length ? workspacePieces(bytes, candidates) : [bytes];
+    for (const piece of pieces) {
+      if (typeof piece === 'string') {
+        ids.push(piece);
+        continue;
       }
-      ids.push(id);
+      for (let offset = 0; offset < piece.length; offset += blockBytes) {
+        const payload = await compress(piece.slice(offset, offset + blockBytes));
+        let id = byPayload.get(payload);
+        if (!id) {
+          id = crypto.randomUUID();
+          byPayload.set(payload, id);
+          staged.push({ collection, recordId: id, values: { payload } });
+        }
+        ids.push(id);
+      }
     }
     sections.push([name, ids]);
   }
+  return generation(sections, staged);
+}
+
+function generation(sections: Section[], staged: SeedRecord[]) {
   const header = { format, sections } satisfies Header;
   const payload = JSON.stringify(header);
   const stagedBytes = staged.reduce((sum, row) => sum + recordBytes(row.values.payload), 0);
@@ -348,15 +395,23 @@ function precedingCursor(id: string): string | null {
 export async function readUpdatedPayload<T>(
   api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, previous: PayloadSnapshot<T>,
 ): Promise<PayloadSnapshot<T>> {
+  const rows = await updatedRecords(api, collection, previous.records, previous.document.id);
+  return decodedSnapshot<T>(rows, undefined, previous);
+}
+
+async function updatedRecords(
+  api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, records: WorkingRecord[],
+  documentId: string, maxMissing = 8,
+) {
   const updated = await pinned(async () => {
     const head = await api.read({ collection, limit: 1 });
     const first = head.records[0];
-    if (head.document.id !== previous.document.id || first?.id !== payloadHeaderId) return null;
+    if (head.document.id !== documentId || first?.id !== payloadHeaderId) return null;
     const ids = [...chunkIds(parseHeader(first.values.payload))];
-    const blocks = new Map(previous.records.map((record) => [record.id, record]));
+    const blocks = new Map(records.map((record) => [record.id, record]));
     const missing = ids.filter((id) => !blocks.has(id));
     // When many chunks changed, a paged read is cheaper than requesting them individually.
-    if (missing.length > 8 || missing.some((id) => precedingCursor(id) === null)) return null;
+    if (missing.length > maxMissing || missing.some((id) => precedingCursor(id) === null)) return null;
     const fetched = await Promise.all(missing.map(async (id) => {
       const after = precedingCursor(id)!;
       const page = await api.read({ collection, limit: 1, after, revision: head.document.revision });
@@ -366,8 +421,7 @@ export async function readUpdatedPayload<T>(
     for (const row of fetched) if (row) blocks.set(row.id, row);
     return { document: head.document, records: [first, ...ids.map((id) => blocks.get(id)!)] };
   });
-  if (!updated) return readPayload<T>(api, collection);
-  return decodedSnapshot(updated, undefined, previous);
+  return updated ?? readRecords(api, collection);
 }
 
 export async function readSourcePayload<T>(api: WorkingDocumentBridge, name: string): Promise<{
@@ -431,17 +485,153 @@ export async function savePayload<T>(
   awaitReceipt?: (replay: () => Promise<number | undefined>) => Promise<number>,
 ): Promise<number> {
   if (previous.document.role === 'view') throw new Error('Рабочий документ доступен только для просмотра.');
-  const priorHeader = previous.records.find(({ id }) => id === payloadHeaderId);
-  const currentHeader = priorHeader && parseHeader(priorHeader.values.payload);
-  const activeIds = currentHeader ? chunkIds(currentHeader) : new Set<string>();
-  const active = previous.records.filter(({ id }) => activeIds.has(id));
-  const next = await prepare(collection, value, active, currentHeader && { header: currentHeader, sections: decodedSections.get(previous) });
+  const plan = (snapshot: PayloadSnapshot<unknown>, fixed = false) => {
+    const header = snapshot.records.find(row => row.id === payloadHeaderId);
+    const parsed = header && parseHeader(header.values.payload);
+    const live = parsed && chunkIds(parsed);
+    return prepare(collection, value, snapshot.records.filter(row => live?.has(row.id)),
+      parsed && { header: parsed, sections: decodedSections.get(snapshot) }, fixed);
+  };
+  let next = await plan(previous);
+  if (collection === 'work' && requiresLegacyAlignment(previous.records, next)) {
+    const fixed = await plan(previous, true);
+    if (previous.records.reduce((n, r) => n + recordBytes(r.values.payload), 0) +
+        fixed.stagedBytes + fixed.headerBytes > maxDocumentBytes ||
+        previous.records.length + fixed.staged.length > maxDocumentRecords) {
+      previous = await alignForLegacyWrite(api, previous, value);
+      next = await plan(previous, true);
+    } else next = fixed;
+  }
+  return publishGeneration(api, collection, previous.records, next, awaitReceipt);
+}
+
+type Generation = ReturnType<typeof generation>;
+
+function requiresLegacyAlignment(records: WorkingRecord[], next: Generation) {
+  const body = next.header.sections.find(([name]) => name === 'workspace')?.[1];
+  if (!body || body.length < 2) return false;
+  const payloads = new Map(records.map(row => [row.id, row.values.payload]));
+  for (const row of next.staged) payloads.set(row.recordId, row.values.payload);
+  const live = chunkIds(next.header);
+  let liveBytes = next.headerBytes;
+  for (const id of live) liveBytes += recordBytes(payloads.get(id)!);
+  if (liveBytes * 2 + maxFieldBytes * 2 < maxDocumentBytes && live.size * 2 + 3 < maxDocumentRecords)
+    return false;
+  let offset = 0, shiftedBytes = 0, shiftedBlocks = 0;
+  for (const [i, id] of body.entries()) {
+    const payload = payloads.get(id)!;
+    const length = rawLength(payload);
+    if (offset % blockBytes || (length !== blockBytes && i !== body.length - 1)) {
+      shiftedBytes += recordBytes(payload);
+      shiftedBlocks++;
+    }
+    offset += length;
+  }
+  return shiftedBlocks > 0 && (liveBytes + shiftedBytes + 2 * maxFieldBytes > maxDocumentBytes ||
+    live.size + shiftedBlocks + 3 > maxDocumentRecords);
+}
+
+// Near quota the released writer needs its fixed block boundaries. Publish
+// equivalent partitions of the OLD JSON in bounded batches before the business
+// commit. Readers always see the previous complete report until its final CAS.
+async function alignForLegacyWrite(
+  api: WorkingDocumentStore, snapshot: PayloadSnapshot<unknown>, value: unknown,
+): Promise<PayloadSnapshot<unknown>> {
+  const json = JSON.stringify((value as { workspace: unknown }).workspace);
+  const target = encoder.encode(json);
+  const blocks: Block[] = [];
+  for (let at = 0; at < target.length; at += blockBytes)
+    blocks.push({ id: String(blocks.length), bytes: target.subarray(at, at + blockBytes) });
+  const oldSections = decodedSections.get(snapshot);
+  let records = snapshot.records;
+  for (const name of ['workspace', 'transferPlan', 'postedTransfers']) {
+    const old = oldSections?.get(name);
+    if (!old) continue;
+    const bytes = encoder.encode(old.json);
+    let at = 0, run = 0;
+    async function flush() {
+      if (!run) return;
+      records = await alignRange(api, snapshot.document.id, records, name, bytes,
+        at - run * blockBytes, at);
+      run = 0;
+    }
+    const free = maxDocumentBytes - records.reduce((sum, row) => sum + recordBytes(row.values.payload), 0);
+    const batch = Math.max(1, Math.min(16, Math.floor(free / maxFieldBytes) - 2));
+    for (const piece of workspacePieces(bytes, blocks)) {
+      const length = typeof piece === 'string' ? blocks[Number(piece)]!.bytes.length : piece.length;
+      if (typeof piece === 'string' && length === blockBytes) {
+        run++;
+        at += length;
+        if (run === batch) await flush();
+      } else {
+        await flush();
+        at += length;
+      }
+    }
+    await flush();
+  }
+  const aligned = { ...snapshot, records };
+  if (oldSections) decodedSections.set(aligned, oldSections);
+  return aligned;
+}
+
+async function alignRange(
+  api: WorkingDocumentStore, documentId: string, records: WorkingRecord[], name: string,
+  bytes: Uint8Array, from: number, to: number,
+) {
+  const head = records.find(row => row.id === payloadHeaderId)!;
+  const header = parseHeader(head.values.payload);
+  const section = header.sections.find(([key]) => key === name)!;
+  const ids = section[1];
+  const byId = new Map(records.map(row => [row.id, row.values.payload]));
+  let start = 0, first = 0;
+  while (start + rawLength(byId.get(ids[first]!)!) <= from)
+    start += rawLength(byId.get(ids[first++]!)!);
+  let end = start, last = first, aligned = start === from;
+  while (end < to) {
+    const length = rawLength(byId.get(ids[last++]!)!);
+    aligned = aligned && length === blockBytes;
+    end += length;
+  }
+  if (aligned && end === to) return records;
+  const byPayload = new Map([...chunkIds(header)].map(id => [byId.get(id)!, id]));
+  const staged: SeedRecord[] = [];
+  const replacement: string[] = [];
+  async function add(left: number, right: number) {
+    if (left === right) return;
+    const payload = await compress(bytes.slice(left, right));
+    let id = byPayload.get(payload);
+    if (!id) {
+      id = crypto.randomUUID();
+      staged.push({ collection: 'work', recordId: id, values: { payload } });
+      byPayload.set(payload, id);
+    }
+    replacement.push(id);
+  }
+  await add(start, from);
+  for (let pos = from; pos < to; pos += blockBytes) await add(pos, pos + blockBytes);
+  await add(to, end);
+  section[1] = [...ids.slice(0, first), ...replacement, ...ids.slice(last)];
+  const revision = await publishGeneration(api, 'work', records, generation(header.sections, staged));
+  const next = await updatedRecords(api, 'work', records, documentId, replacement.length);
+  if (next.records.find(row => row.id === payloadHeaderId)?.fieldRevisions.payload !== revision)
+    throw Object.assign(new Error('Workspace changed during save'), { code: 'FIELD_REVISION_CHANGED' });
+  return next.records;
+}
+
+async function publishGeneration(
+  api: WorkingDocumentStore, collection: Collection, records: WorkingRecord[], next: Generation,
+  awaitReceipt?: (replay: () => Promise<number | undefined>) => Promise<number>,
+) {
+  const priorHeader = records.find(({ id }) => id === payloadHeaderId);
+  const activeIds = priorHeader && chunkIds(parseHeader(priorHeader.values.payload));
+  const active = records.filter(row => activeIds?.has(row.id));
   if (priorHeader?.values.payload === next.payload) return priorHeader.fieldRevisions.payload ?? priorHeader.revision;
 
-  const priorBytes = previous.records.reduce((total, row) => total + recordBytes(row.values.payload), 0);
+  const priorBytes = records.reduce((total, row) => total + recordBytes(row.values.payload), 0);
   requireSpace(
     priorBytes + next.stagedBytes + Math.max(0, next.headerBytes - (priorHeader ? recordBytes(priorHeader.values.payload) : 0)),
-    previous.records.length + next.staged.length + (priorHeader ? 0 : 1),
+    records.length + next.staged.length + (priorHeader ? 0 : 1),
   );
   const attempted = new Map<string, string>();
   try {
