@@ -1,0 +1,63 @@
+import { useState } from 'react';
+import { useStore, type AppState } from '../../app/appStore';
+import { prepareOrderRecalculation } from '../../app/rebalanceActions';
+import { Alert, Button } from '../../components/ui';
+import { activeTransferPosting, ordersNeedRecalculation } from '../../domain/transferPosting';
+import { WorkspaceConflictError } from '../../domain/workspace';
+
+export function OrderRecalculationButton({
+  label,
+  disabled = false,
+}: {
+  label: string;
+  disabled?: boolean;
+}) {
+  const { state, set, commit, saving, shared } = useStore();
+  const [recalculating, setRecalculating] = useState(false);
+  const [error, setError] = useState('');
+  const readOnly = shared?.sessionEditable === false || shared?.editable === false;
+  if (readOnly || !ordersNeedRecalculation(state.rebalance)) return null;
+
+  const blocked = disabled || saving || recalculating || Boolean(activeTransferPosting(state.rebalance));
+  async function recalculate() {
+    if (blocked) return;
+    setRecalculating(true);
+    setError('');
+    try {
+      const patch = (current: AppState): Partial<AppState> => {
+        if (
+          current.workspaceId !== state.workspaceId ||
+          current.snapshotId !== state.snapshotId ||
+          current.rebalance.acceptedRevision !== state.rebalance.acceptedRevision ||
+          activeTransferPosting(current.rebalance)
+        )
+          throw new WorkspaceConflictError();
+
+        const { patch, affectedOrderIds, clearedEditCount } = prepareOrderRecalculation(current);
+        if (!patch.rebalance) return {};
+        return {
+          ...patch,
+          toast: `Заказы пересчитаны. Изменилось заказов · ${affectedOrderIds.length}.${
+            clearedEditCount > 0 ? ` Сброшено ручных количеств · ${clearedEditCount}.` : ''
+          }`,
+        };
+      };
+      if (commit) await commit(patch);
+      else set(patch);
+    } catch (reason) {
+      setError(reason instanceof WorkspaceConflictError ? reason.message
+        : 'Не удалось пересчитать заказы. Сохранён предыдущий расчёт.');
+    } finally {
+      setRecalculating(false);
+    }
+  }
+
+  return (
+    <div>
+      <Button disabled={blocked} aria-busy={recalculating} onClick={() => void recalculate()}>
+        {recalculating ? 'Пересчитываем заказы…' : label}
+      </Button>
+      {error && <Alert tone="danger">{error}</Alert>}
+    </div>
+  );
+}

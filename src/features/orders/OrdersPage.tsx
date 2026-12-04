@@ -1,7 +1,6 @@
 import {
   activeTransferPosting, ordersNeedRecalculation, recalculateMessage,
 } from '../../domain/transferPosting';
-import { prepareOrderRecalculation } from '../../app/rebalanceActions';
 import { moneySum } from '../../domain/money';
 import type { OrderLine } from '../../domain/types';
 import { WorkspaceConflictError } from '../../domain/workspace';
@@ -39,6 +38,7 @@ import { buildSupplierWorkbook } from '../../export/supplierWorkbook';
 import { money } from '../../format/numbers';
 import { readActiveWorkspaceRevision } from '../../persistence/workspaces';
 import { OrderDrawer } from './OrderDrawer';
+import { OrderRecalculationButton } from './OrderRecalculationButton';
 import { checkOrderLines, checkOrderReview } from './orderCollaboration';
 import { SupplierOrdersDrawer } from './SupplierOrdersDrawer';
 
@@ -96,7 +96,6 @@ export function OrdersPage({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedSupplier, setSelectedSupplier] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
-  const [recalculating, setRecalculating] = useState(false);
   const [exportError, setExportError] = useState('');
   const [pendingExport, setPendingExport] = useState<ExportRecord | null>(null);
   const [orderError, setOrderError] = useState('');
@@ -449,38 +448,6 @@ export function OrdersPage({
 
   const setReviewed = (orderId: string, reviewed: boolean) => setAllReviewed([orderId], reviewed);
 
-  async function recalculateOrders() {
-    if (!staleOrders || readOnly || busy || saving || recalculating) return;
-    setRecalculating(true);
-    setOrderError('');
-    try {
-      const patch = (current: typeof state) => {
-        if (current.workspaceId !== state.workspaceId ||
-            current.snapshotId !== state.snapshotId ||
-            current.rebalance.acceptedRevision !== state.rebalance.acceptedRevision ||
-            activeTransferPosting(current.rebalance))
-          throw new WorkspaceConflictError();
-        const result = prepareOrderRecalculation(current);
-        if (!result.patch.rebalance) return {};
-        const changed = result.affectedOrderIds.length;
-        const cleared = result.clearedEditCount;
-        return {
-          ...result.patch,
-          toast: `Заказы пересчитаны. Изменилось заказов · ${changed}.${
-            cleared > 0 ? ` Сброшено ручных количеств · ${cleared}.` : ''
-          }`,
-        };
-      };
-      if (commit) await commit(patch);
-      else set(patch);
-    } catch (error) {
-      setOrderError(error instanceof WorkspaceConflictError ? error.message
-        : 'Не удалось пересчитать заказы. Сохранён предыдущий расчёт.');
-    } finally {
-      setRecalculating(false);
-    }
-  }
-
   async function exportSingle(
     order: WorkflowOrder,
     allowBelowThreshold: boolean,
@@ -545,18 +512,15 @@ export function OrdersPage({
       </header>
       <section className={`order-transfer-status${staleOrders ? ' has-updates' : ''}`} aria-label="Перемещения в заказах">
         <div role="status">
-          <strong>{staleOrders ? 'Есть новые перемещения' : 'Все проведённые перемещения учтены'}</strong>
+          <strong>{staleOrders ? 'Есть новые перемещения' : 'Все изменения перемещений учтены'}</strong>
           <div className="order-transfer-dates">
-            <span>{!postedAt && lastAcceptedAt ? 'Последнее известное проведение' : 'Последнее проведение'} · {workflowTime(lastAcceptedAt)}</span>
+            <span>{!postedAt && lastAcceptedAt ? 'Последнее известное принятие' : 'Последнее изменение перемещений'} · {workflowTime(lastAcceptedAt)}</span>
             <span>Последний пересчёт заказов · {workflowTime(ordersApplied?.at)}</span>
           </div>
           {staleOrders && <small>Показан предыдущий расчёт. Для проверки и выгрузки пересчитайте заказы.</small>}
         </div>
-        {staleOrders && !readOnly && (
-          <Button disabled={Boolean(saving || busy || recalculating)} aria-busy={recalculating}
-            onClick={() => void recalculateOrders()}>
-            {recalculating ? 'Пересчитываем заказы…' : 'Пересчитать заказы'}
-          </Button>
+        {staleOrders && (
+          <OrderRecalculationButton key={state.workspaceId} label="Пересчитать заказы" disabled={Boolean(busy)} />
         )}
       </section>
       {exportRecovery}

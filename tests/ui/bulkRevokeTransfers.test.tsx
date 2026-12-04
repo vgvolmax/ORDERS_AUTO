@@ -79,7 +79,7 @@ function harness(initial = acceptedState()) {
   };
 }
 const confirmation = () =>
-  screen.getByRole('dialog', { name: /^Отменить проведение перемещени/ });
+  screen.getByRole('dialog', { name: /^Отменить принятие перемещени/ });
 
 it('selects accepted rows by SKU search without changing other SKUs or proposal selections', async () => {
   const h = harness();
@@ -106,7 +106,7 @@ it('selects accepted rows by SKU search without changing other SKUs or proposal 
   );
   expect(h.current().rebalance.accepted).toHaveLength(4);
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toHaveLength(3));
   expect(
@@ -130,12 +130,12 @@ it('revokes whole accepted directions selected by donor filter and leaves other 
   fireEvent.click(screen.getByLabelText('Выбрать все направления по фильтрам'));
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'Отменить проведение выбранных направлений (1)',
+      name: 'Отменить принятие выбранных направлений (1)',
     }),
   );
   expect(h.current().rebalance.accepted).toHaveLength(4);
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toHaveLength(2));
   expect(
@@ -150,12 +150,12 @@ it('keeps all accepted movements after failed bulk persistence and supports retr
   fireEvent.click(screen.getByLabelText('Выбрать все направления по фильтрам'));
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'Отменить проведение выбранных направлений (2)',
+      name: 'Отменить принятие выбранных направлений (2)',
     }),
   );
   h.failNext();
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() =>
     expect(within(confirmation()).getByRole('alert')).toHaveTextContent(
@@ -165,7 +165,7 @@ it('keeps all accepted movements after failed bulk persistence and supports retr
   expect(h.current().rebalance.accepted).toHaveLength(4);
   expect(h.current().rebalance.acceptedRevision).toBe(1);
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toEqual([]));
   expect(h.current().rebalance.acceptedRevision).toBe(2);
@@ -181,7 +181,7 @@ it('allows revocation with a stale proposal and keeps a vanished last-route draw
     screen.getByRole('button', { name: 'Состав Донор А → Получатель' }),
   );
   const drawer = screen.getByRole('dialog', {
-    name: 'Проведено: Донор А → Получатель',
+    name: 'Принято: Донор А → Получатель',
   });
   fireEvent.click(
     within(drawer).getByLabelText('Выбрать все принятые по поиску'),
@@ -192,12 +192,12 @@ it('allows revocation with a stale proposal and keeps a vanished last-route draw
     }),
   );
   fireEvent.click(
-    within(confirmation()).getByRole('button', { name: 'Отменить проведение' }),
+    within(confirmation()).getByRole('button', { name: 'Отменить принятие' }),
   );
   await waitFor(() => expect(h.current().rebalance.accepted).toEqual([]));
   await waitFor(() =>
     expect(
-      screen.queryByRole('dialog', { name: /^Отменить проведение перемещени/ }),
+      screen.queryByRole('dialog', { name: /^Отменить принятие перемещени/ }),
     ).not.toBeInTheDocument(),
   );
   expect(
@@ -206,5 +206,5 @@ it('allows revocation with a stale proposal and keeps a vanished last-route draw
   fireEvent.click(
     within(drawer).getByRole('button', { name: 'Закрыть карточку' }),
   );
-  expect(screen.getByText(/Проведённых перемещений пока нет/)).toBeVisible();
+  expect(screen.getByText(/Принятых перемещений пока нет/)).toBeVisible();
 });

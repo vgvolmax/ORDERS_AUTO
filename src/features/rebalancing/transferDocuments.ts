@@ -52,7 +52,7 @@ export interface TransferDocumentLine {
 export const transferDecisionLabel = {
   PROPOSED: 'Предложено',
   REJECTED: 'Отклонено',
-  ACCEPTED: 'Проведено',
+  ACCEPTED: 'Принято',
 } satisfies Record<TransferDocumentLine['decision'], string>;
 
 export interface TransferDocument {

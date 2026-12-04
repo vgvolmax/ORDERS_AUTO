@@ -108,7 +108,7 @@ it('retains hidden selection for Excel and offers CSV as a separate export', () 
   }
   render(<Harness />);
   expect(
-    screen.getByRole('heading', { name: 'Проведённые перемещения · 2' }),
+    screen.getByRole('heading', { name: 'Принятые перемещения · 2' }),
   ).toBeVisible();
   fireEvent.click(screen.getByLabelText('Выбрать все направления по фильтрам'));
   fireEvent.change(screen.getByLabelText('Отправитель принятых'), {
@@ -154,12 +154,12 @@ it('opens a read-only composition and clears a search with keyboard focus retain
     );
   }
   render(<Harness />);
-  fireEvent.change(screen.getByLabelText('Поиск проведённых перемещений'), {
+  fireEvent.change(screen.getByLabelText('Поиск принятых перемещений'), {
     target: { value: 'SKU1' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Очистить поиск' }));
-  expect(screen.getByLabelText('Поиск проведённых перемещений')).toHaveValue('');
-  expect(screen.getByLabelText('Поиск проведённых перемещений')).toHaveFocus();
+  expect(screen.getByLabelText('Поиск принятых перемещений')).toHaveValue('');
+  expect(screen.getByLabelText('Поиск принятых перемещений')).toHaveFocus();
   fireEvent.click(
     screen.getByRole('button', {
       name: `Состав ${docs[0]!.fromName} → ${docs[0]!.toName}`,
@@ -170,7 +170,7 @@ it('opens a read-only composition and clears a search with keyboard focus retain
   fireEvent.click(within(dialog).getByRole('button', { name: 'Скачать Excel принятых позиций (1)' }));
   expect(exportWorkbook).toHaveBeenLastCalledWith([docs[0]!.id]);
   expect(
-    within(dialog).queryByRole('button', { name: /Принять|Отменить проведение/ }),
+    within(dialog).queryByRole('button', { name: /Принять|Отменить принятие/ }),
   ).not.toBeInTheDocument();
 });
 
@@ -185,7 +185,7 @@ it('shows accepted-only empty state with exports disabled', () => {
   );
   expect(
     screen.getByText(
-      'Проведённых перемещений пока нет. Проведите предложения на вкладке «Результаты».',
+      'Принятых перемещений пока нет. Примите предложения на вкладке «Результаты».',
     ),
   ).toBeVisible();
   expect(

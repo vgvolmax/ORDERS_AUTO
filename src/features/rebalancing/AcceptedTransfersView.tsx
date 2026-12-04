@@ -53,7 +53,7 @@ export function AcceptedTransfersView({
       await download?.(ids);
     } catch {
       setExportError(
-        `Не удалось скачать ${format} проведённых перемещений. Повторите выгрузку.`,
+        `Не удалось скачать ${format} принятых перемещений. Повторите выгрузку.`,
       );
     }
   }
@@ -110,9 +110,9 @@ export function AcceptedTransfersView({
   const fromOptions = options('from'),
     toOptions = options('to');
   return (
-    <section className="accepted-transfers" aria-label="Проведённые перемещения">
+    <section className="accepted-transfers" aria-label="Принятые перемещения">
       <div className="section-heading">
-        <h2>Проведённые перемещения · {documents.length}</h2>
+        <h2>Принятые перемещения · {documents.length}</h2>
         <span className="muted">
           Направлений по фильтрам: {visible.length} ·{' '}
           {summary.acceptedAmount === null
@@ -123,12 +123,12 @@ export function AcceptedTransfersView({
       <div
         className="accepted-filters"
         role="group"
-        aria-label="Фильтры проведённых перемещений"
+        aria-label="Фильтры принятых перемещений"
       >
         <label>
           Поиск
           <SearchInput
-            aria-label="Поиск проведённых перемещений"
+            aria-label="Поиск принятых перемещений"
             placeholder="Код, артикул, товар или направление"
             value={filters.query}
             onValueChange={(query) => onFilters({ ...filters, query })}
@@ -236,17 +236,17 @@ export function AcceptedTransfersView({
           <Button
             className="secondary"
             disabled={busy || !revokeIds.length}
-            aria-label={`Отменить проведение выбранных направлений (${selected.length})`}
+            aria-label={`Отменить принятие выбранных направлений (${selected.length})`}
             onClick={() => onRevoke(revokeIds, documents
               .filter((doc) => selected.includes(doc.id) && !visibleIds.has(doc.id))
               .reduce((count, doc) => count + doc.lines.filter((line) => line.decision === 'ACCEPTED').length, 0))}
           >
-            Отменить проведение ({selected.length} напр.)
+            Отменить принятие ({selected.length} напр.)
           </Button>
         )}
       </div>
       <p className="accepted-export-help">
-        Проведённые строки сохраняют реквизиты на момент проведения. Изменения справочника применяются к непроведённым данным.{' '}
+        Принятые строки сохраняют реквизиты на момент принятия. Изменения справочника применяются к непринятым перемещениям.{' '}
         В выгрузку входят все принятые товары выбранных направлений, включая
         скрытые поиском.
         {onRevoke &&
@@ -255,7 +255,7 @@ export function AcceptedTransfersView({
       {exportError && !opened && <Alert tone="danger">{exportError}</Alert>}
       {!documents.length ? (
         <EmptyState>
-          Проведённых перемещений пока нет. Проведите предложения на вкладке
+          Принятых перемещений пока нет. Примите предложения на вкладке
           «Результаты».
         </EmptyState>
       ) : (
@@ -267,7 +267,7 @@ export function AcceptedTransfersView({
             estimateRowHeight={58}
             sort={sort}
             onSortChange={setSort}
-            emptyMessage="Нет проведённых перемещений по выбранным фильтрам. Измените или сбросьте фильтры."
+            emptyMessage="Нет принятых перемещений по выбранным фильтрам. Измените или сбросьте фильтры."
             columns={[
               {
                 key: 'select',
@@ -367,7 +367,7 @@ export function AcceptedTransfersView({
       {opened && (
         <TransferDrawer
           document={opened}
-          ariaLabel={`Проведено: ${opened.fromName} → ${opened.toName}`}
+          ariaLabel={`Принято: ${opened.fromName} → ${opened.toName}`}
           selected={[]}
           onSelection={() => undefined}
           onReject={() => undefined}

@@ -95,7 +95,7 @@ it.each([
           name: 'Состав перемещения',
         });
         count += within(drawer).queryAllByRole('button', {
-          name: /Отменить проведение SKU/,
+          name: /Отменить принятие SKU/,
         }).length;
         fireEvent.click(
           within(drawer).getByRole('button', { name: 'Закрыть' }),

@@ -55,7 +55,7 @@ test('a remote posting updates orders without discarding the local invoice draft
   const quantity = page.getByRole('textbox', { name: /Количество ·/ });
   await quantity.fill('31');
   await nav.getByRole('button', { name: 'Заказы', exact: true }).click();
-  await expect(page.getByText('Все проведённые перемещения учтены', { exact: true })).toBeVisible();
+  await expect(page.getByText('Все изменения перемещений учтены', { exact: true })).toBeVisible();
 
   const { patch } = prepareAcceptedChange(state, { kind: 'accept', expectedRevision: 0,
     ids: [state.rebalance.proposal.transfers[0]!.sourceLineId] });
