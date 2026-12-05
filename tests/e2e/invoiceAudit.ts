@@ -220,6 +220,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     };
     const beginEdit: NonNullable<Api['beginEdit']> = async ({collection, recordId, field, generation}) => {
       const row = (await read({ collection })).records.find(item => item.id === recordId)!;
+      const token = crypto.randomUUID();
       let pending: Parameters<Api['command']>[0] | undefined;
       const send = async () => {
         try {
@@ -232,10 +233,10 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
         }
       };
       return {
-        record: row, get pending() { return Boolean(pending); },
+        record: row, token, get pending() { return Boolean(pending); },
         save(value) {
           pending = {kind: 'update', commandId: crypto.randomUUID(), collection, recordId, generation,
-            fields: [{field, value, baseRevision: row.fieldRevisions.payload!, leaseToken: crypto.randomUUID()}]};
+            fields: [{field, value, baseRevision: row.fieldRevisions.payload!, leaseToken: token}]};
           return send();
         },
         retrySave: send,
@@ -243,7 +244,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
       };
     };
     Object.defineProperty(window, 'AppBoxWorkingDocument', { value: {
-      read, command, beginEdit, changes: client.audit88changes,
+      read, command, beginEdit, editField: async () => ({}), changes: client.audit88changes,
       source: async () => { throw Object.assign(new Error(), {code:'DOCUMENT_SOURCE_UNAVAILABLE'}); },
       ...(team && {
         base:{ read:client.audit88base, command },

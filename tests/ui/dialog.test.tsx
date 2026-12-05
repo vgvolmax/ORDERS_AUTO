@@ -59,3 +59,33 @@ it('traps keyboard focus, isolates background, cancels with Escape and returns f
   expect(trigger).toHaveFocus();
   expect(container.inert).toBe(false);
 });
+
+it('restores the page and focus when confirmation closes both modal layers together', () => {
+  function Example() {
+    const [opened, setOpened] = useState(false);
+    const [confirm, setConfirm] = useState(false);
+    return <>
+      <button onClick={() => setOpened(true)}>Открыть карточку</button>
+      {opened && <>
+        <Dialog title="Карточка" onClose={() => setOpened(false)}>
+          <button onClick={() => setConfirm(true)}>Закрыть с правками</button>
+        </Dialog>
+        {confirm && <Dialog title="Закрыть карточку?" onClose={() => setConfirm(false)}
+          actions={<button onClick={() => { setConfirm(false); setOpened(false); }}>Закрыть без сохранения</button>}>
+          Правки будут отменены
+        </Dialog>}
+      </>}
+    </>;
+  }
+  const { container } = render(<Example />);
+  const originalOverflow = document.body.style.overflow;
+  const trigger = screen.getByRole('button', { name: 'Открыть карточку' });
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть с правками' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть без сохранения' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(container.inert).not.toBe(true);
+  expect(document.body.style.overflow).toBe(originalOverflow);
+  expect(trigger).toHaveFocus();
+});

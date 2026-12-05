@@ -1,11 +1,11 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { expect, test, type FrameLocator, type Page } from '@playwright/test';
+import { expect, test, type FrameLocator, type Page, type Request, type Route } from '@playwright/test';
 import { seedSupplierAssignments } from '../../src/domain/supplierAssignments';
 import { createSupplierCatalog } from '../../src/domain/supplierCatalog';
 import { workspaceFromState } from '../../src/app/workspaceSession';
 import { sharedCatalogFromLocal } from '../../src/domain/sharedSupplierCatalog';
-import { seedPayload, type WorkingDocumentBridge } from '../../src/appbox/documentValue';
+import { payloadHeaderId, seedPayload, type WorkingDocumentBridge } from '../../src/appbox/documentValue';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 
 // Run with the isolated AppBox browser-test server listening at this URL.
@@ -34,8 +34,34 @@ async function openOrders(frame: FrameLocator) {
   await frame.getByRole('button', { name: 'Заказы', exact: true }).click();
 }
 
-test('real AppBox keeps the other editor on the saved cell value until confirmation', async ({ browser, page }) => {
-  test.setTimeout(60_000);
+async function pauseWorkUpdate(page: Page, matches: (recordId: string) => boolean) {
+  const endpoint = '**/api/apps/*/working-document';
+  const isUpdate = (request: Request) => {
+    if (request.method() !== 'POST' || !request.url().endsWith('/working-document')) return false;
+    const body = request.postDataJSON();
+    return body?.method === 'command' && body.input?.kind === 'update' &&
+      body.input?.collection === 'work' && matches(body.input.recordId);
+  };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let paused = false;
+  const handle = async (route: Route) => {
+    if (!paused && isUpdate(route.request())) {
+      paused = true;
+      await gate;
+    }
+    await route.fallback();
+  };
+  await page.route(endpoint, handle);
+  return {
+    waitForStart: () => page.waitForRequest(isUpdate, { timeout: 8000 }),
+    waitForResult: () => page.waitForResponse(response => isUpdate(response.request()), { timeout: 8000 }),
+    resume: release,
+  };
+}
+
+test('real AppBox isolates cell saves, coordinates snapshot publication and protects shared thresholds', async ({ browser, page }) => {
+  test.setTimeout(90000);
   await login(page, 'owner', 'browser owner password');
   await expect(page.getByRole('region', { name: 'Рабочий стол', exact: true })).toBeVisible();
   const archive = await readFile('dist/ORDERS_AUTO.appbox.zip');
@@ -151,6 +177,76 @@ test('real AppBox keeps the other editor on the saved cell value until confirmat
     await b.getByRole('dialog', { name: 'Закрыть карточку без сохранения?' }).getByRole('button', { name: 'Закрыть без сохранения' }).click();
     await expect(aQty).toHaveValue('12');
     await expect(aQty).not.toHaveClass(/appbox-quantity-busy/);
+    // The underlying page must be usable after both dialogs close together.
+    await b.getByRole('button', { name: /^Все заказы / }).first().click({ timeout: 5000 });
+
+    const delayedQty = await pauseWorkUpdate(page, id => id.startsWith('00000000-0001-8'));
+    try {
+      await aQty.click();
+      await expect(aQty).toBeEditable();
+      await aQty.fill('11');
+      const started = delayedQty.waitForStart();
+      await aQty.press('Enter');
+      await started;
+      await neighbor.click();
+      await expect(neighbor).toBeEditable();
+      await neighbor.fill('17');
+      await neighbor.press('Enter');
+      await expect(neighbor).toHaveValue('17');
+      await expect(neighbor).not.toBeEditable();
+      await expect(aNeighbor).toHaveValue('17');
+      await expect(bQty).toHaveValue('12');
+    } finally {
+      delayedQty.resume();
+    }
+    await expect(bQty).toHaveValue('11');
+    await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
+
+    const orderMinimum = (frame: FrameLocator) => frame.getByLabel('Минимальная сумма закупки, ₽', { exact: true });
+    await orderMinimum(a).click();
+    await expect(orderMinimum(a)).toBeEditable();
+    await orderMinimum(a).fill('100');
+    await expect(orderMinimum(b)).toHaveClass(/appbox-quantity-busy/);
+    await expect(orderMinimum(b)).not.toBeEditable();
+    await orderMinimum(a).press('Enter');
+    await expect(orderMinimum(b)).toHaveValue('100');
+
+    for (const frame of [a, b]) {
+      await frame.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+      await frame.getByRole('tab', { name: 'Условия', exact: true }).click();
+    }
+    const transferMinimum = (frame: FrameLocator) => frame.getByLabel('Порог суммы SKU', { exact: true });
+    await transferMinimum(a).click();
+    await expect(transferMinimum(a)).toBeEditable();
+    await transferMinimum(a).fill('4500');
+    await expect(transferMinimum(b)).toHaveClass(/appbox-quantity-busy/);
+    await expect(transferMinimum(b)).not.toBeEditable();
+    await transferMinimum(a).press('Enter');
+    await expect(transferMinimum(b)).toHaveValue('4500');
+
+    await openOrders(b);
+    await b.getByRole('button', { name: /^Все заказы / }).first().click();
+    const publishing = await pauseWorkUpdate(page, id => id === payloadHeaderId);
+    try {
+      const started = publishing.waitForStart();
+      await a.getByRole('checkbox', { name: 'Минимальная сумма SKU в перемещении' }).check();
+      await started;
+      await neighbor.click();
+      await expect(b.getByRole('alert').filter({ hasText: 'Сеанс сохраняется. Повторите открытие поля.' })).toBeVisible();
+      await expect(neighbor).not.toBeEditable();
+      const confirmed = publishing.waitForResult();
+      publishing.resume();
+      expect((await confirmed).ok()).toBe(true);
+    } finally {
+      publishing.resume();
+    }
+    await neighbor.click();
+    await expect(neighbor).toBeEditable();
+    await neighbor.fill('16');
+    await neighbor.press('Enter');
+    await expect(neighbor).toHaveValue('16');
+    await expect(neighbor).not.toBeEditable();
   } finally {
     await other.close().catch(() => undefined);
   }

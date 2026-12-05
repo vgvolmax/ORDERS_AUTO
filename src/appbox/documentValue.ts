@@ -57,6 +57,7 @@ export type FieldAddress = { collection: Collection; recordId: string; field: 'p
 export type FieldLeaseAddress = FieldAddress & { generation: string };
 export type Receipt = { revision: number; replayed?: boolean };
 export interface FieldLease {
+  token: string;
   record: WorkingRecord;
   pending: boolean;
   save(value: string): Promise<Receipt>;
@@ -82,6 +83,7 @@ export interface WorkingDocumentStore {
   read(query: DocumentPageQuery): Promise<DocumentPage>;
   command(input: Command): Promise<Receipt>;
   beginEdit?(address: FieldLeaseAddress, onLost?: (error: Error) => void): Promise<FieldLease>;
+  editField?(input: { action: 'renew'; token: string }): Promise<unknown>;
   changes?(after: number): Promise<DocumentChanges>;
   watchChanges?(options: {
     revision: () => number;
@@ -119,16 +121,20 @@ export interface WorkingDocumentBridge extends WorkingDocumentStore {
   }): Promise<{ document: DocSummary; replayed: boolean }>;
 }
 
-const addressedRecordPrefix = '00000000-0001-8';
-const firstAddressedCursor = '00000000-0001-7fff-bfff-ffffffffffff';
-export const isAddressedRecord = (id: string) => id.startsWith(addressedRecordPrefix);
+const addressedRecordSpaces = {
+  cells: { prefix: '00000000-0001-8', start: '00000000-0001-7fff-bfff-ffffffffffff' },
+  workspace: { prefix: '00000000-0002-8', start: '00000000-0002-7fff-bfff-ffffffffffff' },
+} as const;
+const workAddressedSpaces = Object.values(addressedRecordSpaces);
+export const isAddressedRecord = (id: string) => workAddressedSpaces.some(({ prefix }) => id.startsWith(prefix));
 
 export async function beginAddressedEdit(store: WorkingDocumentStore, collection: Collection, key: string,
   marker: string, matches: (row: WorkingRecord) => boolean, onLost?: (error: Error) => void,
+  space: keyof typeof addressedRecordSpaces = 'cells',
 ): Promise<FieldLease> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
   const hex = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
-  const id = `${addressedRecordPrefix}${hex.slice(0, 3)}-${(8 + (hash[1]! & 3)).toString(16)}${hex.slice(3, 6)}-${hex.slice(6, 17)}1`;
+  const id = `${addressedRecordSpaces[space].prefix}${hex.slice(0, 3)}-${(8 + (hash[1]! & 3)).toString(16)}${hex.slice(3, 6)}-${hex.slice(6, 17)}1`;
   async function find() {
     const page = await store.read({ collection, limit: 1, after: precedingCursor(id)! });
     return page.records.find(row => row.id === id);
@@ -485,19 +491,25 @@ async function updatedRecords(
     if (collection !== 'invoices' && previousRevision !== undefined) {
       if (previousRevision === head.document.revision) addressedRows = records.filter(row => isAddressedRecord(row.id));
       else {
-        let after: string | null = firstAddressedCursor;
-        const seen = new Set<string>();
-        let limit = records.some(row => isAddressedRecord(row.id)) ? 50 : 1;
-        while (after) {
-          demandProgress(seen, after);
-          const page = await api.read({ collection, after, limit, revision: head.document.revision });
-          for (const row of page.records) {
-            if (!isAddressedRecord(row.id)) break;
-            addressedRows.push(row);
+        const spaces = collection === 'work' ? workAddressedSpaces : [addressedRecordSpaces.cells];
+        addressedRows = (await Promise.all(spaces.map(async ({ prefix, start }) => {
+          const rows: WorkingRecord[] = [];
+          const matches = (row: WorkingRecord) => row.id.startsWith(prefix);
+          let after: string | null = start;
+          const seen = new Set<string>();
+          let limit = records.some(matches) ? 50 : 1;
+          while (after) {
+            demandProgress(seen, after);
+            const page = await api.read({ collection, after, limit, revision: head.document.revision });
+            for (const row of page.records) {
+              if (!matches(row)) break;
+              rows.push(row);
+            }
+            after = page.records.every(matches) ? page.next : null;
+            limit = 50;
           }
-          after = page.records.every(row => isAddressedRecord(row.id)) ? page.next : null;
-          limit = 50;
-        }
+          return rows;
+        }))).flat();
       }
     }
     return { document: head.document, records: [first, ...ids.map((id) => blocks.get(id)!), ...addressedRows] };
