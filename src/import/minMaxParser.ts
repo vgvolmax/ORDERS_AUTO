@@ -28,7 +28,9 @@ interface IndexedRow {
   rowNumber: number;
 }
 
-export const MIN_MAX_PARSER_VERSION = 4;
+export const MIN_MAX_PARSER_VERSION = 5;
+
+const subtotalName = /^(?:итого|всего)(?: по (?:товару|номенклатуре))?\s*[:.]?$/u;
 
 export function parseMinMaxWorkbook(
   input: ArrayBuffer,
@@ -287,7 +289,7 @@ function isBranchIdentity(row: unknown[], columns: MinMaxColumns): boolean {
   }
   const name = normalizeKey(row[columns.name]);
   // 1C can fill the stock and norm columns on its subtotal rows.
-  return name !== '' && name !== 'итого' && name !== 'всего';
+  return name !== '' && !subtotalName.test(name);
 }
 
 function isBranchRow(row: unknown[], columns: MinMaxColumns): boolean {

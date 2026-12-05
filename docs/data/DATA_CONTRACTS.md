@@ -158,6 +158,8 @@ export interface Order {
 
 Если одна и та же пара `skuCode + branch` встречается повторно, это validation error; использовать последнюю строку нельзя молча.
 
+Служебные строки «Итого», «Всего» и их варианты «по товару» и «по номенклатуре» исключаются из строк подразделений даже при заполненных числовых колонках.
+
 ### Control check
 
 Если `reportedTotalStock` задан, сравнить его с суммой branch stocks. При расхождении >0.01 создать warning `TOTAL_STOCK_MISMATCH`, но расчёт вести по branch stocks.
@@ -186,7 +188,7 @@ const aliases = {
 - flat layout: supplier находится в каждой item row;
 - grouped layout: строка с supplier и пустым skuCode задаёт `currentSupplier`, последующие item rows используют его до следующей supplier row.
 
-Item row валидна, если есть `skuCode` и числовое quantity/amount хотя бы в одном из полей. Строки итогов (`Итого`, `Всего`) исключаются.
+Item row валидна, если есть `skuCode` и числовое quantity/amount хотя бы в одном из полей. В плоском отчёте строки итогов (`Итого`, `Всего`) исключаются при пустом коде. Строки с кодом сохраняются независимо от начала названия товара.
 
 После parsing одинаковые `supplier + skuCode` агрегируются суммой quantity/amount.
 

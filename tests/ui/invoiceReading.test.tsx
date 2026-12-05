@@ -21,9 +21,12 @@ vi.mock('../../src/features/invoices/useInvoiceOrders', () => ({
 }));
 
 const header = ['Код 1С', 'Артикул', 'Наименование', 'Количество', 'Ед. измерения', 'Цена', 'Сумма'];
-function makeFile(sheets: unknown[][][], name = 'счёт.xlsx') {
+function makeFile(sheets: (unknown[][] | XLSX.WorkSheet)[], name = 'счёт.xlsx') {
   const book = XLSX.utils.book_new();
-  sheets.forEach((rows, i) => XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), 'Часть ' + (i + 1)));
+  sheets.forEach((rows, i) => {
+    const sheet = Array.isArray(rows) ? XLSX.utils.aoa_to_sheet(rows) : rows;
+    XLSX.utils.book_append_sheet(book, sheet, 'Часть ' + (i + 1));
+  });
   return new File([XLSX.write(book, { type: 'array', bookType: 'xlsx' })], name);
 }
 function upload(sheets: unknown[][][]) {
@@ -167,6 +170,27 @@ it('blocks closing and all 1C exports when a product row lacks its entire identi
   for (const name of ['Завершить сверку', 'CSV для 1С', 'Excel для 1С', 'Скопировать для 1С']) {
     expect(screen.getByRole('button', { name })).toBeDisabled();
   }
+});
+
+it('marks a line with an Excel total error as unconfirmed and blocks 1C exports', async () => {
+  render(<InvoicesPage initialOrderIds={['o']} />);
+  const sheet = XLSX.utils.aoa_to_sheet([
+    header,
+    ['0001', '000123', 'Кран', 10, 'шт', 100, null],
+    ['', 'EXTRA', 'Дополнительный товар', 1, 'шт', 10, 10],
+  ]);
+  sheet.G2 = { t: 'e', f: '1/0', v: 7 };
+  uploadFiles(makeFile([sheet]));
+  const compare = screen.getByRole('button', { name: 'Сравнить' });
+  await waitFor(() => expect(compare).toBeEnabled());
+  fireEvent.click(compare);
+  const result = await screen.findByRole('region', { name: 'Результат сверки' });
+  expect(within(result).getByText('Не подтверждено', { selector: 'span' })).toBeVisible();
+  expect(screen.getByText(/строке 2.*сумм.*пропущена/i)).toBeInTheDocument();
+  for (const name of ['Завершить сверку', 'CSV для 1С', 'Excel для 1С', 'Скопировать для 1С']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled();
+  }
+  expect(save).not.toHaveBeenCalled();
 });
 
 it('keeps document discrepancies visible when opposite amounts cancel out', async () => {

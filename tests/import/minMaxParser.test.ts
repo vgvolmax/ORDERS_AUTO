@@ -54,7 +54,12 @@ const minMaxHeader = [
   'Минимальный остаток', 'Максимальный остаток', 'Цена',
 ];
 
-it.each(['Итого', ' ВСЕГО\u00a0'])('keeps the numeric %s footer out of purchase orders', (footer) => {
+it.each([
+  'Итого',
+  ' ВСЕГО\u00a0',
+  'Итого по товару',
+  ' ВСЕГО\u00a0ПО НОМЕНКЛАТУРЕ: ',
+])('keeps the numeric %s footer out of purchase orders', (footer) => {
   const parsed = parseMinMaxWorkbook(buildWorkbook([
     minMaxHeader,
     ['SKU1', 'A', 'Товар 1', 1, null, null, 100],

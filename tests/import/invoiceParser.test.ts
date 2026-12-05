@@ -11,6 +11,31 @@ function workbook(sheets: XLSX.WorkSheet[], bookType: 'xlsx' | 'biff8' = 'xlsx')
 
 const sheet = XLSX.utils.aoa_to_sheet;
 
+it.each(['xlsx', 'biff8'] as const)('distinguishes an Excel line total error from a blank total in %s', (bookType) => {
+  const products = sheet([
+    ['Код 1С', 'Артикул', 'Количество', 'Ед.', 'Цена', 'Сумма'],
+    ['0001', 'A-1', 10, 'шт', 100, null],
+    ['0002', 'B-2', 3, 'шт', 0.19, null],
+  ]);
+  products.F2 = { t: 'e', f: '1/0', v: 7 };
+  const result = parseInvoiceWorkbook(workbook([products], bookType));
+
+  expect(result.skippedRows).toBe(1);
+  expect(result.warnings).toEqual([expect.stringMatching(/строке 2.*сумм.*пропущена/i)]);
+  expect(result.items).toMatchObject([
+    { skuCode: '0002', quantity: 3, price: 0.19, amount: null },
+  ]);
+  expect(compareInvoice([], result.items)).toMatchObject([{ skuCode: '0002', invoiceAmount: 0.57 }]);
+});
+
+it('explains why the only product row was skipped when its total is unreadable text', () => {
+  const products = sheet([
+    ['Артикул', 'Количество', 'Цена', 'Сумма'],
+    ['A-1', 10, 100, '#ЗНАЧ!'],
+  ]);
+  expect(() => parseInvoiceWorkbook(workbook([products]))).toThrow(/строке 2.*сумм.*пропущена/i);
+});
+
 it('requires an explicit sheet choice instead of silently dropping or combining invoice sheets', () => {
   const header = ['Код 1С', 'Артикул', 'Количество', 'Ед.', 'Цена', 'Сумма'];
   const bytes = workbook([
