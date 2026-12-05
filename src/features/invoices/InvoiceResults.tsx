@@ -51,6 +51,7 @@ export function InvoiceResults({
   supplier,
   fileName,
   incomplete,
+  correctionBlocked,
   action,
   runVerified,
   onChange,
@@ -70,6 +71,7 @@ export function InvoiceResults({
   supplier: string;
   fileName: string;
   incomplete: boolean;
+  correctionBlocked?: string | undefined;
   action: string;
   runVerified: InvoiceAction;
   onChange: (change: Partial<InvoiceResult>) => void;
@@ -149,7 +151,7 @@ export function InvoiceResults({
   );
   const unidentified = checked.filter((row) => !row.article.trim() && !row.name.trim());
   const conflicts = conflictingInvoiceAdjustments(checked);
-  const exportDisabled = incomplete || Boolean(action) || checked.length === 0 ||
+  const exportDisabled = incomplete || Boolean(action || correctionBlocked) || checked.length === 0 ||
     invalidNumbers.length > 0 || unidentified.length > 0 || conflicts.length > 0;
   const documentChecks = documentTotals.map((file) => ({
     ...file,
@@ -495,6 +497,7 @@ export function InvoiceResults({
             <Alert tone="warning">{documentWarning} Проверьте итог документа перед выгрузкой в 1С.</Alert>
           </div>
         )}
+        {correctionBlocked && <Alert tone="warning">{correctionBlocked}</Alert>}
         <div className="invoice-actions invoice-export-actions">
           <small aria-live="polite">Включено {fmtQty(checked.length)} · скрыто фильтрами {fmtQty(hiddenIncluded)}</small>
           <Button disabled={exportDisabled} onClick={copyCorrection}>

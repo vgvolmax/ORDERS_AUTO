@@ -93,6 +93,13 @@ export function historyOrderKey(sourceId: string, orderIds: readonly string[]): 
   return JSON.stringify([sourceId, [...orderIds].sort()]);
 }
 
+export function invoiceHistoryOverlaps(
+  records: readonly InvoiceHistoryRecord[], sourceId: string, historyId: string, orderIds: ReadonlySet<string>,
+): boolean {
+  return orderIds.size > 0 && records.some((record) => record.id !== historyId && record.sourceId === sourceId &&
+    record.orderIds.some((id) => orderIds.has(id)));
+}
+
 export function lastClosedInvoiceHistory(record: InvoiceHistoryRecord | undefined): ClosedInvoiceHistory | undefined {
   return record?.revisions.filter((event): event is ClosedInvoiceHistory => event.kind === 'closed').at(-1);
 }

@@ -70,6 +70,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   let failNextWorkRead = false;
   const commandLog: Command[] = [];
   let beforeInvoiceCommand: (() => Promise<void>) | undefined;
+  let beforeRead: { collection: Query['collection']; run: () => Promise<void> } | undefined;
   const archiveReads: Query['collection'][] = [];
   const healthyHistory = await seedPayload('invoices', [backupRecord(goodId)]);
   let healthyReads = 0;
@@ -114,6 +115,11 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     work.forEach(entry => put(entry));
   }
   const read = async (q: Query) => {
+    if (beforeRead?.collection === q.collection) {
+      const { run } = beforeRead;
+      beforeRead = undefined;
+      await run();
+    }
     if (failNextWorkRead && q.collection === 'work') {
       failNextWorkRead = false;
       throw new Error('Временный сбой связи с AppBox');
@@ -231,6 +237,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
       replacement.forEach(entry => put(entry));
     },
     failedInvoiceHeaders: () => failedInvoiceHeaders,
+    beforeNextRead: (collection: Query['collection'], run: () => Promise<void>) => { beforeRead = { collection, run }; },
     beforeInvoice: (before: () => Promise<void>) => { beforeInvoiceCommand = before; },
     opens: () => opens,
     healthyReads: () => healthyReads,
@@ -242,7 +249,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
 
 async function beginInvoice(page: Page, qty = 50) {
   await nav(page).getByRole('button', {name:'Счета',exact:true}).click();
-  await page.getByRole('checkbox', {name:`Выбрать заказ ${supplier} — Получатель`}).check();
+  await page.getByRole('checkbox', {name:`Выбрать заказ ${supplier} — Получатель`,exact:true}).check();
   await page.getByLabel('Файл счёта поставщика').setInputFiles(book('audit-invoice.xlsx', [
     [`Поставщик: ${supplier}, ИНН 123456789012`],
     ['Код 1С', 'Артикул', 'Наименование', 'Кол-во', 'Ед.', 'Цена без скидки', 'Цена со скидкой', 'Сумма со скидкой'],
@@ -1031,4 +1038,163 @@ test('displays that an uploaded invoice is a local draft in the masthead', async
   await expect(page.getByText('локальный-счёт.xlsx',{exact:true})).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-invoice-draft','true');
   await expect(page.getByText('Черновик сверки не сохранён',{exact:true})).toBeVisible({timeout:1700});
+});
+
+test('blocks the 1C correction when an order changes during the shared bundle check', async ({page}) => {
+  const state = initial(), backend = await boot(page,state);
+  await beginInvoice(page,50);
+  await page.locator('label').filter({hasText:'Режим корректировки'}).locator('select').selectOption('order');
+  await expect(page.getByRole('textbox',{name:/Количество ·/})).toHaveValue('50');
+  const transfers = post(state);
+  const recalculated = {...transfers,...prepareOrderRecalculation(transfers).patch,workspaceRevision:3};
+  recalculated.reviewedOrderIds = derive(recalculated).projection.orders.map(({id})=>id);
+  expect(derive(recalculated).projection.orders[0]?.lines[0]?.orderQty).toBe(35);
+  backend.beforeNextRead('invoices', () => backend.publish(recalculated));
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  await page.getByRole('button',{name:'Excel для 1С',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:/Сеанс изменился|Сеанс или история счетов изменились/})).toBeVisible({timeout:1800});
+  expect(downloads).toEqual([]);
+  expect((await currentWork(backend)).value?.workspace.revision).toBe(3);
+});
+
+test('blocks a 1C correction if a colleague publishes invoices while the order is checked', async ({ page }) => {
+  const state = initial(), backend = await boot(page, state);
+  await beginInvoice(page, 30);
+  const record = auditConfirmed(state, [archivedFile('дополнение.xlsx', [['SKU1', 'A1', 'Товар для перемещения', 20]])]);
+  backend.beforeNextRead('work', () => backend.publishHistory([record]));
+
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  const excel = page.getByRole('button', { name: 'Excel для 1С', exact: true });
+  await excel.click();
+  await expect(page.getByText('Сеанс или история счетов изменились во время проверки. Повторите выгрузку.', { exact: true })).toBeVisible();
+  await excel.click();
+  await expect(page.getByRole('button', { name: 'Загрузить сохранённые счета', exact: true })).toBeVisible();
+  await expect(excel).toBeDisabled();
+  expect(downloads).toEqual([]);
+});
+
+test('finishes reading a local invoice before reopening the saved reconciliation', async ({page}) => {
+  const state = initial(), backend = await boot(page,state);
+  const doc = archivedFile('сохранённый.xlsx',[['SKU1','A1','Товар для перемещения',30]]);
+  const confirmed = auditConfirmed(state,[doc]);
+  const orderId = confirmed.orderIds[0]!;
+  await backend.publishHistory([{ ...confirmed, revisions: [{
+    kind:'closed', at:checkedAt, supplier:{name:supplier,inn:'123456789012'}, documents:[doc],
+    orders:[{id:orderId,branch:'Получатель',exportedAt:null,positions:[{
+      key:JSON.stringify([orderId,invoiceOrderRowId('SKU1','шт')]),
+      skuCode:'SKU1',article:'A1',name:'Товар для перемещения',unit:'шт',requested:50,invoiced:30,
+      outcome:'partial',reason:'closed',refusalAt:checkedAt,stockStatus:'BELOW_MIN',
+    }]}],
+  }] }]);
+  await goTo(page,'Счета');
+  await page.getByRole('checkbox',{name:/Выбрать заказ/}).check();
+  await expect(page.getByRole('button',{name:'Переоткрыть сверку',exact:true})).toBeVisible();
+  await page.evaluate(() => {
+    const original = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function() {
+      const bytes = await original.call(this);
+      if (this.name === 'загрузка.xlsx') await new Promise<void>((resolve) => {
+        Object.assign(window,{releaseInvoice:()=>{ document.documentElement.dataset.invoiceReadCompleted='true'; resolve(); }});
+      });
+      return bytes;
+    };
+  });
+  await page.getByLabel('Файл счёта поставщика').setInputFiles(book('загрузка.xlsx',[
+    ['Код 1С','Артикул','Наименование','Количество','Ед.','Цена','Сумма'],
+    ['SKU1','A1','Товар для перемещения',20,'шт',100,2000],
+  ]));
+  await expect(page.getByText('Читаем счета…',{exact:true})).toBeVisible();
+  const reopen = page.getByRole('button',{name:'Переоткрыть сверку',exact:true});
+  await expect(reopen).toBeDisabled({timeout:1700});
+  await page.evaluate(() => Reflect.get(window,'releaseInvoice')());
+  await expect(page.getByText('загрузка.xlsx',{exact:true})).toBeVisible();
+  await expect(page.getByText('Читаем счета…',{exact:true})).toHaveCount(0);
+  await reopen.click();
+  await expect(page.getByText('сохранённый.xlsx',{exact:true})).toBeVisible();
+  await expect(page.getByText('загрузка.xlsx',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Сравнить',exact:true})).toBeEnabled();
+});
+
+test('blocks 1C exports when another reconciliation already contains the order', async ({page}) => {
+  const state = {...initial()};
+  state.minMax = {...state.minMax!,
+    branches:[...state.minMax!.branches,'Получатель 2'],
+    branchStocks:[...state.minMax!.branchStocks,{skuCode:'SKU1',branch:'Получатель 2',stock:10,min:20,max:60}],
+  };
+  state.rebalance = {...state.rebalance,
+    registry:[...state.rebalance.registry,{id:'b3',name:'Получатель 2',aliases:[],active:true}],
+  };
+  state.reviewedOrderIds = derive(state).projection.orders.map(({id})=>id);
+  const backend = await boot(page,state);
+  const [first,second] = derive(state).projection.orders;
+  expect(first?.lines[0]?.orderQty).toBe(50);
+  expect(second?.lines[0]?.orderQty).toBe(50);
+  const record = auditConfirmed(state,[archivedFile('оба отдела.xlsx',[['SKU1','A1','Товар для перемещения',75]])]);
+  record.orderIds = [first!.id,second!.id];
+  record.id = historyOrderKey(state.workspaceId, record.orderIds);
+  await beginInvoice(page,30);
+  await backend.publishHistory([record]);
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  const excel = page.getByRole('button',{name:'Excel для 1С',exact:true});
+  await excel.click();
+  const correction = page.getByRole('region',{name:'Корректировка и экспорт в 1С'});
+  await expect(correction.getByText('Часть заказов входит в другой комплект сверки. Откройте его из истории.',{exact:true})).toBeVisible({timeout:1700});
+  await expect(excel).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Завершить сверку',exact:true})).toBeDisabled();
+  expect(downloads).toEqual([]);
+});
+
+test('explains why a read-only employee cannot upload MIN MAX', async ({page}) => {
+  const state = initial();
+  state.minMaxFileName = 'отчёт-недели.xlsx';
+  await boot(page,state,{view:true});
+  await expect(page.getByText('AppBox · Только просмотр',{exact:true})).toBeVisible();
+  await goTo(page,'Обновить MIN/MAX');
+  const card = page.getByRole('region',{name:'Загрузка остатков и нормативов'});
+  await expect(card.getByText('отчёт-недели.xlsx',{exact:true})).toBeVisible();
+  await expect(card.getByText('Для загрузки MIN/MAX нужно право редактирования сеансов.',{exact:true})).toBeVisible({timeout:1700});
+  await expect(page.getByText('В режиме просмотра доступен сохранённый отчёт MIN/MAX.',{exact:true})).toBeVisible();
+  await expect(card.getByLabel('Выбрать файл Отчёт MIN/MAX')).toHaveCount(0);
+});
+
+test('asks before replacing a changed sheet selection with the saved bundle', async ({page}) => {
+  const state = initial(), backend = await boot(page,state);
+  const workbook = XLSX.utils.book_new();
+  const data = (qty: number) => XLSX.utils.aoa_to_sheet([
+    [`Поставщик: ${supplier}, ИНН 123456789012`],
+    ['Код 1С', 'Артикул', 'Наименование', 'Кол-во', 'Ед.', 'Цена', 'Сумма'],
+    ['SKU1','A1','Товар для перемещения',qty,'шт',100,qty*100],
+  ]);
+  XLSX.utils.book_append_sheet(workbook,data(30),'Основной');
+  XLSX.utils.book_append_sheet(workbook,data(20),'Добавочный');
+  const document = {name:'два листа.xlsx',sheets:['Основной'],base64:XLSX.write(workbook,{bookType:'xlsx',type:'base64'})};
+  const first = auditConfirmed(state,[document]);
+  await backend.publishHistory([first]);
+  await goTo(page,'Счета');
+  await page.getByRole('checkbox',{name:/Выбрать заказ/}).check();
+  await page.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  const addon = page.getByRole('checkbox',{name:/Добавочный/});
+  await expect(addon).not.toBeChecked();
+  await addon.check();
+  await page.getByRole('button',{name:'Использовать выбранные листы',exact:true}).click();
+  await expect(page.getByText('Черновик сверки не сохранён',{exact:true})).toBeVisible();
+  const next = auditConfirmed(state,[document,archivedFile('от коллеги.xlsx',[['SKU1','A1','Товар для перемещения',5]])]).revisions[0]!;
+  await backend.publishHistory([{...first,revisions:[...first.revisions,{...next,at:'2026-12-03T08:30:00Z'}]}]);
+  await historyTab(page).click();
+  await expect(page.getByText('Незавершённые сверки (1)',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Сверка',exact:true}).click();
+  await expect(addon).toBeChecked();
+  await page.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/несохранённый выбор листов/)).toBeVisible({timeout:1700});
+  await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+  await expect(addon).toBeChecked();
+  await page.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  await dialog.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  await expect(page.getByText('от коллеги.xlsx',{exact:true})).toBeVisible();
+  await expect(addon).not.toBeChecked();
+  await expect(page.getByText('Сеанс сохранён в AppBox',{exact:true})).toBeVisible();
 });

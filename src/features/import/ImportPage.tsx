@@ -19,6 +19,11 @@ export function ImportPage() {
   const canImportMinMax = shared?.openReport
     ? shared.sessionEditable ?? shared.editable
     : canImportSuppliers;
+  const minMaxLockedReason = !canImportMinMax
+    ? 'Для загрузки MIN/MAX нужно право редактирования сеансов.'
+    : shared && !shared.openReport && state.minMax
+      ? 'Для следующего отчёта откройте другой рабочий документ AppBox.'
+      : undefined;
   const reads = useRef({ min: 0, sup: 0 });
   const pendingReads = useRef(new Set<'min' | 'sup'>());
   const [duplicate, setDuplicate] = useState<File | null>(null);
@@ -189,14 +194,17 @@ export function ImportPage() {
           <p className="eyebrow">{shared ? 'Рабочий сеанс AppBox' : 'Рабочий сеанс'}</p>
           <h1>Импорт отчётов 1С</h1>
           <p>
-            {resumeSetup
+            {!canImportMinMax
+              ? state.minMax ? 'В режиме просмотра доступен сохранённый отчёт MIN/MAX.'
+                : 'Сотрудник с правом редактирования сеансов может загрузить отчёт MIN/MAX.'
+              : resumeSetup
               ? 'Оба отчёта сохранены. Нажмите «Перейти к потребности», чтобы подготовить связи поставщиков.'
               : configured
                 ? state.minMax ? 'Для следующей недели загрузите только отчёт MIN/MAX.' : 'Справочник готов. Загрузите MIN/MAX, чтобы начать работу.'
                 : shared?.team ? 'Загрузите MIN/MAX. Для расчёта заказов нужен справочник отдела.' :
                   'Загрузите MIN/MAX и подключите справочник JSON либо стартовый отчёт поставщиков.'}{' '}
-            {shared ? 'Отчёт обрабатывается в браузере и сохраняется в AppBox.' :
-              'Файлы обрабатываются только в браузере.'}
+            {canImportMinMax && (shared ? 'Отчёт обрабатывается в браузере и сохраняется в AppBox.' :
+              'Файлы обрабатываются только в браузере.')}
           </p>
         </div>
         <Button
@@ -240,7 +248,7 @@ export function ImportPage() {
             fileName={state.minMaxFileName}
             ready={Boolean(state.minMax)}
             busy={state.minMaxLoading}
-            locked={!canImportMinMax || Boolean(shared && !shared.openReport && state.minMax)}
+            lockedReason={minMaxLockedReason}
             summary={
               state.minMax
                 ? `${state.minMax.skus.length} SKU · ${state.minMax.branches.length} подразделений`
@@ -260,7 +268,8 @@ export function ImportPage() {
             fileName={state.supplierFileName}
             ready={Boolean(state.suppliers)}
             busy={state.supplierLoading}
-            locked={configured || !canImportSuppliers}
+            lockedReason={!canImportSuppliers ? 'Для загрузки отчёта поставщиков нужно право редактирования.'
+              : configured ? 'Использован при первичной настройке' : undefined}
             catalogReady={configured && !state.suppliers}
             summary={
               state.suppliers
@@ -329,7 +338,7 @@ function FileCard({
   fileName,
   ready,
   busy,
-  locked = false,
+  lockedReason,
   catalogReady = false,
   summary,
   issues,
@@ -340,7 +349,7 @@ function FileCard({
   fileName: string | null;
   ready: boolean;
   busy: boolean;
-  locked?: boolean;
+  lockedReason?: string | undefined;
   catalogReady?: boolean;
   summary: string | null;
   issues: ValidationIssue[];
@@ -361,7 +370,7 @@ function FileCard({
       <p>{catalogReady ? 'Связи из справочника JSON' : `${accept.replaceAll(',', ' / ')} · отчёт из 1С`}</p>
       {fileName && <div className="file-name">{fileName}</div>}
 
-      {!locked && (
+      {!lockedReason && (
         <label className="button secondary">
           {busy ? 'Обработка…' : fileName ? 'Заменить файл' : 'Выбрать файл'}
           <input
@@ -388,7 +397,7 @@ function FileCard({
           ? errors.length ? 'Прочитан с ошибками' : warnings.length ? 'Прочитан с предупреждениями' : 'Успешно распознан'
           : errors.length ? 'Файл требует исправления' : 'Файл не загружен'}
       </strong>
-      {locked && !catalogReady && <small>Использован при первичной настройке</small>}
+      {lockedReason && !catalogReady && <small>{lockedReason}</small>}
       {summary && <small>{summary}</small>}
       {(warnings.length > 0 || errors.length > 0) && (
         <ImportIssues title={title} issues={issues} />

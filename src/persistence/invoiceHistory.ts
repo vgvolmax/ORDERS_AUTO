@@ -1,5 +1,5 @@
 import { ordersDocument, type InvoiceHistoryOverview } from '../appbox/ordersDocument';
-import { lastInvoiceHistoryDocuments, type InvoiceHistoryRecord } from '../domain/invoiceHistory';
+import { invoiceHistoryOverlaps, lastInvoiceHistoryDocuments, type InvoiceHistoryRecord } from '../domain/invoiceHistory';
 import { previewInvoiceHistory, type InvoiceHistoryImport } from '../domain/invoiceHistoryBackup';
 import { assertTransferPostingAvailable } from '../domain/transferPosting';
 import { WorkspaceConflictError, type ActiveWorkspace } from '../domain/workspace';
@@ -27,6 +27,31 @@ export async function loadInvoiceHistory(): Promise<InvoiceHistoryRecord[]> {
   }
 }
 
+export async function inspectInvoiceHistoryForExport() {
+  const shared = ordersDocument();
+  if (shared) return shared.inspectInvoiceHistoryForExport();
+
+  async function read() {
+    const database = await db();
+    try {
+      const tx = database.transaction(['invoiceHistory', 'workspaceMeta']);
+      const [records, active] = await Promise.all([
+        tx.objectStore('invoiceHistory').getAll(), tx.objectStore('workspaceMeta').get('main'),
+      ]);
+      await tx.done;
+      // History entries are append-only and getAll reads them in key order.
+      const version = JSON.stringify([active?.workspaceId, active?.revision,
+        records.map(({ id, revisions }) => [id, revisions.length])]);
+      return { records, version };
+    } finally {
+      database.close();
+    }
+  }
+
+  const { records, version } = await read();
+  return { records, isCurrent: async () => (await read()).version === version };
+}
+
 export async function loadInvoiceHistoryOverview(
   signal?: AbortSignal, refreshArchives?: boolean,
 ): Promise<InvoiceHistoryOverview> {
@@ -42,8 +67,7 @@ export async function openInvoiceHistorySession(documentId: string) {
 
 function validateAppend(records: InvoiceHistoryRecord[], record: InvoiceHistoryRecord, expectedRevisions: number) {
   const current = records.find(({ id }) => id === record.id);
-  const overlap = records.some((other) => other.id !== record.id && other.sourceId === record.sourceId &&
-    other.orderIds.some((id) => record.orderIds.includes(id)));
+  const overlap = invoiceHistoryOverlaps(records, record.sourceId, record.id, new Set(record.orderIds));
   if (overlap || (current?.revisions.length ?? 0) !== expectedRevisions) {
     throw new Error(overlap ? 'Часть заказов входит в другой комплект сверки. Откройте его из истории.'
       : 'История уже изменилась. Обновите её и повторите действие.');
