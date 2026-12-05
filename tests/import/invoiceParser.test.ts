@@ -238,6 +238,41 @@ it('reads an explicit amount payable separately from the item sum', () => {
   expect(parsed.payable).toEqual({ amount: 550, row: 4, sheet: 'Лист 1' });
 });
 
+it('diagnoses an unidentified product row without treating totals and metadata as incomplete rows', () => {
+  const parsed = parseInvoiceWorkbook(workbook([sheet([
+    ['Номер документа', null, null, null, 12, null, null, 550],
+    ['№', 'Код 1С', 'Артикул', 'Наименование', 'Количество', 'Ед.', 'Цена', 'Сумма'],
+    [1, '001', 'A-1', 'Товар', 3, 'шт', 100, 300],
+    [2, null, null, null, 2, null, null, 200],
+    ['Итого', null, null, null, 5, null, null, 500],
+    [null, null, null, null, null, null, null, 50],
+    ['К оплате', null, null, null, null, null, null, 550],
+    ['Главный бухгалтер', null, null, null, 1, null, 100, null],
+  ])]));
+  expect(parsed.items.map(({ sourceRow, amount }) => [sourceRow, amount])).toEqual([[3, 300]]);
+  expect(parsed.skippedRows).toBe(1);
+  expect(parsed.warnings).toEqual([expect.stringMatching(/строке 4.*артикул.*Код 1С/i)]);
+  expect(parsed.payable).toEqual({ amount: 550, row: 7, sheet: 'Лист 1' });
+});
+
+it.each([
+  { description: 'numbered quantity', line: [2, null, null, null, 2, null, null] },
+  { description: 'quantity with unreadable price', line: [null, null, null, null, 2, 'н/д', null] },
+  { description: 'quantity with unreadable amount', line: [null, null, null, null, 2, null, 'н/д'] },
+])('diagnoses an unidentified product row with $description', ({ line }) => {
+  const parsed = parseInvoiceWorkbook(workbook([sheet([
+    ['№', 'Код 1С', 'Артикул', 'Наименование', 'Количество', 'Цена', 'Сумма'],
+    [1, '001', 'A-1', 'Товар', 3, 100, 300],
+    line,
+    [null, null, null, null, 10, ' ', null],
+    ['Подпись', null, null, null, 8, 'при наличии', null],
+    ['Итого', null, null, null, 5, null, 500],
+  ])]));
+  expect(parsed.items.map(({ sourceRow, quantity }) => [sourceRow, quantity])).toEqual([[2, 3]]);
+  expect(parsed.skippedRows).toBe(1);
+  expect(parsed.warnings).toEqual([expect.stringMatching(/строке 3.*артикул.*Код 1С/i)]);
+});
+
 it('leaves contradictory totals unresolved instead of choosing the last one', () => {
   const parsed = parseInvoiceWorkbook(workbook([sheet([
     ['Артикул', 'Наименование', 'Количество', 'Цена', 'Сумма'],

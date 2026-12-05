@@ -9,6 +9,16 @@
   min-width: 0;
 }
 
+.appbox-quantity-range:not(.appbox-quantity-lost) {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+}
+
+.appbox-quantity-range > input[type='range'] {
+  flex: 1;
+}
+
 .appbox-quantity-lost {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

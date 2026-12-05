@@ -21,7 +21,10 @@ type CheckOrders = (orders: readonly InvoiceOrder[], skuCodes: readonly string[]
 const noOrders: readonly InvoiceOrder[] = [];
 const noSkuCodes: readonly string[] = [];
 
-export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBasis = 'preferred') {
+export function useInvoiceOrders(
+  initialSourceId?: string,
+  orderBasis: InvoiceOrderBasis | ((sourceId: string) => InvoiceOrderBasis) = 'preferred',
+) {
   const { state, shared } = useStore();
   const [archiveId, setArchiveId] = useState<string | null>(() =>
     initialSourceId && initialSourceId !== state.workspaceId ? initialSourceId : null,
@@ -33,6 +36,7 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
   const currentRevision = state.workspaceRevision;
   const posting = activeTransferPosting(state.rebalance);
   const sourceId = archiveId ?? currentId;
+  const basis = typeof orderBasis === 'function' ? orderBasis(sourceId) : orderBasis;
 
   useEffect(() => {
     let current = true;

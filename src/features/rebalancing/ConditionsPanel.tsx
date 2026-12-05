@@ -1,10 +1,14 @@
-import { useId } from 'react';
+import { useContext, useId } from 'react';
+import { StoreContext } from '../../app/appStore';
 import { getTransferAmountFilter } from '../../domain/rebalancing';
 import { applyTransferCondition, type TransferConditionChange } from '../../domain/rebalancing/transferConditions';
 import { BrandIcon } from '../../components/BrandIcon';
+import { AppBoxQuantityInput } from '../../components/AppBoxQuantityInput';
 import { Input, Select } from '../../components/ui';
 import { QuantityInput } from '../../components/QuantityInput';
 import type { RebalanceConfig } from '../../domain/rebalancing';
+
+const receiverTarget = { kind: 'transfer-condition', field: 'receiverPct' } as const;
 
 export function ConditionsPanel({
   config,
@@ -22,6 +26,8 @@ export function ConditionsPanel({
   };
   const stockGroup = useId();
   const stockHelp = `${stockGroup}-help`;
+  const receiverId = useId();
+  const shared = useContext(StoreContext)?.shared;
   const changeCondition = (change: TransferConditionChange) => onConditionChange
     ? onConditionChange(change)
     : onChange(applyTransferCondition(config, change));
@@ -48,7 +54,12 @@ export function ConditionsPanel({
               <option value="BELOW_MAX">Остаток ниже Max</option>
             </Select>
           </label>
-          <label>
+          {shared?.quantityEditor ? <div>
+            <label htmlFor={receiverId}>Цель получателя от Min до Max</label>
+            <AppBoxQuantityInput id={receiverId} aria-label="Цель получателя" inputType="range"
+              step={5} min={0} max={100} value={config.receiverPct} address={receiverTarget}
+              editor={shared.quantityEditor} busy={shared.quantityBusy?.(receiverTarget) ?? false} />
+          </div> : <label>
             Цель получателя: {config.receiverPct}% от Min до Max
             <Input
               aria-label="Цель получателя"
@@ -61,7 +72,7 @@ export function ConditionsPanel({
                 changeCondition({ field: 'receiverPct', value: Number(e.target.value) })
               }
             />
-          </label>
+          </label>}
         </div>
         <p className="condition-target-help">
           Цель получателя: 0% — довести до MIN, 50% — до середины между MIN и

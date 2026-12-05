@@ -71,8 +71,8 @@ export interface WorkspaceData {
   settings: OrderSettings;
   reviewedOrderIds: string[];
   exportedOrderIds: string[];
-  /** Last exported contents of each order in this session, independent of review markers. */
-  exportedOrders?: Order[];
+  /** Last exported contents, or the legacy session basis when only an export marker survived. */
+  exportedOrders?: (Order & { archivedBasis?: 'export' | 'session' })[];
   page: string;
   rebalance: RebalanceWorkspace;
   uiPreferences: Record<string, unknown>;

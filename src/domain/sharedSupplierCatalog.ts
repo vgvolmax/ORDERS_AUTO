@@ -42,8 +42,14 @@ export function ensureAppBoxSize(document: SharedSupplierCatalog): void {
   }
 }
 
-/** Never trust an imported document before parsing and validating every link. */
 export function parseSharedCatalog(input: unknown): SharedSupplierCatalog {
+  const document = parseSharedCatalogShape(input);
+  ensureAppBoxSize(document);
+  return document;
+}
+
+/** Validate every catalog link independently of the storage format's size limit. */
+export function parseSharedCatalogShape(input: unknown): SharedSupplierCatalog {
   let value: unknown = input;
   if (typeof input === 'string') {
     try { value = JSON.parse(input); } catch {
@@ -103,12 +109,10 @@ export function parseSharedCatalog(input: unknown): SharedSupplierCatalog {
     assigned.add(row.skuCode);
     assignments.push({ skuCode: row.skuCode, primary: primary ?? null, additional: additional as string[] });
   }
-  const document: SharedSupplierCatalog = {
+  return {
     kind: 'volmax-supplier-catalog', schemaVersion: 1,
     suppliers: suppliers as string[], products, assignments,
   };
-  ensureAppBoxSize(document);
-  return document;
 }
 
 /** The shared document owns links; local 1C only supplies current SKU identities. */

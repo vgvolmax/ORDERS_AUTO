@@ -152,6 +152,23 @@ it('marks absence as unconfirmed when a selected file has skipped rows', async (
   expect(screen.getByRole('button', { name: 'CSV для 1С' })).toBeDisabled();
 });
 
+it('blocks closing and all 1C exports when a product row lacks its entire identity', async () => {
+  render(<InvoicesPage initialOrderIds={['o']} />);
+  upload([[header,
+    ['0001', '000123', 'Кран', 10, 'шт', 100, 1000],
+    [null, null, null, 2, 'шт', 100, 200],
+  ]]);
+  const compare = screen.getByRole('button', { name: 'Сравнить' });
+  await waitFor(() => expect(compare).toBeEnabled());
+  fireEvent.click(compare);
+  const result = await screen.findByRole('region', { name: 'Результат сверки' });
+  expect(within(result).getByText(/Результат неполный/)).toBeVisible();
+  expect(screen.getByText(/Пропущено товарных строк: 1/)).toBeInTheDocument();
+  for (const name of ['Завершить сверку', 'CSV для 1С', 'Excel для 1С', 'Скопировать для 1С']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled();
+  }
+});
+
 it('keeps document discrepancies visible when opposite amounts cancel out', async () => {
   render(<InvoicesPage initialOrderIds={['o']} />);
   uploadFiles(

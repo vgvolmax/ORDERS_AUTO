@@ -216,6 +216,30 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
       await frame.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
       await frame.getByRole('tab', { name: 'Условия', exact: true }).click();
     }
+    const target = (frame: FrameLocator) => frame.getByRole('slider', { name: 'Цель получателя', exact: true });
+    const editTarget = (frame: FrameLocator) => frame.getByRole('button', { name: 'Изменить · Цель получателя', exact: true });
+    await expect(target(a)).toBeDisabled();
+    await expect(target(b)).toBeDisabled();
+    await editTarget(a).click();
+    await expect(target(a)).toBeEnabled();
+    await expect(target(a)).toBeFocused();
+    await expect(editTarget(b)).toBeDisabled();
+    await target(a).press('ArrowLeft');
+    await expect(target(a)).toHaveValue('95');
+    await expect(target(b)).toHaveValue('100');
+    await expect(target(b)).toBeDisabled();
+    await target(a).press('Enter');
+    await expect(target(b)).toHaveValue('95');
+    await expect(editTarget(b)).toBeEnabled();
+    await editTarget(b).click();
+    await expect(target(b)).toBeEnabled();
+    await target(b).press('ArrowLeft');
+    await expect(target(b)).toHaveValue('90');
+    await expect(target(a)).toHaveValue('95');
+    await target(b).press('Escape');
+    await expect(target(b)).toHaveValue('95');
+    await expect(editTarget(a)).toBeEnabled();
+
     const transferMinimum = (frame: FrameLocator) => frame.getByLabel('Порог суммы SKU', { exact: true });
     await transferMinimum(a).click();
     await expect(transferMinimum(a)).toBeEditable();

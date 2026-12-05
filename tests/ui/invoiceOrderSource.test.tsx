@@ -2,7 +2,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { IDBFactory } from 'fake-indexeddb';
 import { StoreContext } from '../../src/app/appStore';
-import { workspaceFromState } from '../../src/app/workspaceSession';
+import { createWorkspaceSession, stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
+import { derive } from '../../src/app/selectors';
 import { saveWorkspace } from '../../src/persistence/workspaces';
 import { selectArchivedInvoiceOrders, selectInvoiceOrders } from '../../src/app/invoiceOrders';
 import { useInvoiceOrders } from '../../src/features/invoices/useInvoiceOrders';
@@ -106,5 +107,38 @@ it('waits for recalculation of live quantities but keeps verified export snapsho
   ]);
   expect(selectArchivedInvoiceOrders(pending, state.catalog)).toMatchObject([
     { id: lenina, archivedBasis: 'export', lines: snapshot.lines },
+  ]);
+});
+
+it('retains the archived invoice basis of an old export whose branch spelling is merged', async () => {
+  const upper = `ЛЕНИНА\0${supplier}`;
+  const legacy = baseState({
+    exportedOrderIds: [lenina, upper],
+    edits: [{ skuCode: 'SKU2', branch: 'ЛЕНИНА', qty: 6 }],
+  });
+  legacy.rebalance.registry = legacy.minMax!.branches.map((name) => ({ id: name, name, active: true, aliases: [] }));
+  legacy.minMax!.skus.push({ ...legacy.minMax!.skus[0]!, code: 'SKU2' });
+  legacy.minMax!.branchStocks.push({ skuCode: 'SKU2', branch: 'ЛЕНИНА', stock: 0, min: 1, max: 5 });
+  legacy.supplierAssignments!.push({ skuCode: 'SKU2', primary: supplier, additional: [] });
+  const actual = derive(legacy).projection.orders.find(({ id }) => id === lenina)!;
+  legacy.exportedOrders = [{ ...actual, lines: [{ ...actual.lines[0]!, orderQty: 3 }] }];
+
+  const archived = workspaceFromState(legacy);
+  let restored = archived;
+  const session = createWorkspaceSession({
+    initial: baseState(),
+    save: async (workspace) => { restored = workspace; },
+    publish: () => undefined,
+  });
+  await session.restore(archived);
+  expect(restored.workspaceId).not.toBe(archived.workspaceId);
+  expect(restored.snapshotId).toBe(archived.snapshotId);
+  const repaired = session.getState();
+  expect(repaired.exportedOrderIds).toEqual([]);
+  expect(selectInvoiceOrders(repaired, 'current')).toEqual([]);
+  const reloaded = stateFromWorkspace(restored);
+  expect(selectArchivedInvoiceOrders(reloaded, null)).toMatchObject([
+    { id: lenina, archivedBasis: 'export', lines: [{ skuCode: 'SKU1', orderQty: 3 }] },
+    { id: upper, archivedBasis: 'session', lines: [{ skuCode: 'SKU2', orderQty: 6 }] },
   ]);
 });

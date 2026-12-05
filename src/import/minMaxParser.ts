@@ -28,7 +28,7 @@ interface IndexedRow {
   rowNumber: number;
 }
 
-export const MIN_MAX_PARSER_VERSION = 3;
+export const MIN_MAX_PARSER_VERSION = 4;
 
 export function parseMinMaxWorkbook(
   input: ArrayBuffer,
@@ -285,11 +285,9 @@ function isBranchIdentity(row: unknown[], columns: MinMaxColumns): boolean {
   if (columns.article >= 0 && normalizeText(row[columns.article])) {
     return false;
   }
-  if (!normalizeText(row[columns.name])) {
-    return false;
-  }
-
-  return true;
+  const name = normalizeKey(row[columns.name]);
+  // 1C can fill the stock and norm columns on its subtotal rows.
+  return name !== '' && name !== 'итого' && name !== 'всего';
 }
 
 function isBranchRow(row: unknown[], columns: MinMaxColumns): boolean {
