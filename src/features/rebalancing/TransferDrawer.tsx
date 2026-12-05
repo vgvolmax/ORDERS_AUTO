@@ -1,5 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import { useAppBoxDraft } from '../../app/useAppBoxDraft';
+import { useBeforeUnloadWarning } from '../../app/useBeforeUnloadWarning';
 import { Dialog, useModalLayer } from '../../components/Dialog';
 import { VirtualTable } from '../../components/VirtualTable';
 import { productColumns } from '../../components/productColumns';
@@ -102,6 +104,11 @@ export function TransferDrawer({
   const hasUnsavedQuantities = doc.lines.some(
     (line) => line.decision === 'PROPOSED' && quantityDrafts.has(line.id),
   );
+  useBeforeUnloadWarning(hasUnsavedQuantities);
+  useAppBoxDraft(hasUnsavedQuantities, () => {
+    setQuantityDrafts(new Map());
+    setDiscardOpen(false);
+  });
   function closeDrawer() {
     if (hasUnsavedQuantities) setDiscardOpen(true);
     else onClose();
