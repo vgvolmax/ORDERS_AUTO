@@ -112,21 +112,17 @@ export function parseSupplierWorkbook(
       const skuCode = readCode(index, header.columns.code);
       const skuName =
         header.columns.name >= 0 ? normalizeText(row[header.columns.name]) : '';
-      const totalMarker = normalizeKey(skuName || supplierCell);
-
-      if (totalMarker.startsWith('итого') || totalMarker.startsWith('всего')) {
+      if (!skuCode) {
+        const marker = normalizeKey(skuName || supplierCell);
+        if (supplierCell && !marker.startsWith('итого') && !marker.startsWith('всего')) {
+          currentSupplier = supplierCell;
+        }
         continue;
       }
 
-      if (supplierCell) {
-        currentSupplier = supplierCell;
-      }
-      if (supplierCell && !skuCode) {
-        continue;
-      }
-
+      if (supplierCell) currentSupplier = supplierCell;
       const supplier = supplierCell || currentSupplier;
-      if (!supplier || !skuCode) {
+      if (!supplier) {
         continue;
       }
 

@@ -44,6 +44,22 @@ describe('parseSupplierWorkbook', () => {
     expect(result.data?.history[0]?.purchaseQty).toBe(3);
   });
 
+  it('keeps coded products whose names start like a subtotal without treating uncoded totals as suppliers', () => {
+    const supplier = 'ИП Баранов Роман Борисович';
+    const result = parseSupplierWorkbook(buildWorkbook([
+      ['Поставщик', 'Код', 'Товар', 'Количество', 'Сумма', 'Единица'],
+      [supplier, '000125', 'Всего для уборки, набор', 2, 200, 'шт'],
+      ['Всего по поставщику', null, null, 2, 200, null],
+      [null, '000126', 'Итоговый комплект крепежа', 1, 150, 'шт'],
+    ]));
+
+    expect(result.data?.suppliers).toEqual([supplier]);
+    expect(result.data?.history).toMatchObject([
+      { supplier, skuCode: '000125', skuName: 'Всего для уборки, набор', purchaseQty: 2, weightedUnitCost: 100 },
+      { supplier, skuCode: '000126', skuName: 'Итоговый комплект крепежа', purchaseQty: 1, weightedUnitCost: 150 },
+    ]);
+  });
+
   it('warns about multiple suppliers for one SKU and conflicting units', () => {
     const result = parseSupplierWorkbook(
       buildWorkbook([

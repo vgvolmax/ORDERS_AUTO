@@ -293,11 +293,16 @@ function parseRows(rows: SheetRows, initialHeader: Header, firstHeaderRow: numbe
       warnings.push(`В строке ${row} счёта не удалось прочитать количество. Строка пропущена.`);
       continue;
     }
+    if (amount === null && (amountCell?.t === 'e' || normalizeText(amountCell?.v))) {
+      skippedRows++;
+      warnings.push(`В строке ${row} счёта не удалось прочитать сумму. Строка пропущена.`);
+      continue;
+    }
 
     if (price === null && amount === null) {
       warnings.push(`В строке ${row} счёта не указаны числовые цена и сумма.`);
-    } else if ((price === null && priceCell?.v != null) || (amount === null && amountCell?.v != null)) {
-      warnings.push(`В строке ${row} счёта не удалось прочитать цену или сумму.`);
+    } else if (price === null && priceCell?.v != null) {
+      warnings.push(`В строке ${row} счёта не удалось прочитать цену.`);
     }
     items.push({ skuCode: code || null, article, name, quantity, unit: unit || null, price, amount, sourceRow: row });
   }
@@ -367,8 +372,8 @@ export function parseInvoiceWorkbook(bytes: ArrayBuffer): ParsedInvoice {
   }
 
   if (firstEmptyResult) {
-    const detail = firstEmptyResult.warnings[0];
-    throw new Error('В файле счёта не найдено ни одной товарной строки с числовым количеством.' + (detail ? ' ' + detail : ''));
+    const detail = (sheets[0] ?? firstEmptyResult).warnings.find((warning) => warning !== FIXED_LAYOUT_WARNING);
+    throw new Error('В файле счёта не удалось прочитать ни одной товарной строки.' + (detail ? ' ' + detail : ''));
   }
   throw new Error('Не удалось определить колонки счёта. Нужны артикул или Код 1С, количество и цена или сумма.');
 }
