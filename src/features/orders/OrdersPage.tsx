@@ -36,6 +36,7 @@ import {
 import { supplierWorkbookFilename } from '../../export/orderFilenames';
 import { buildSupplierWorkbook } from '../../export/supplierWorkbook';
 import { money } from '../../format/numbers';
+import type { OrderExportRecord } from '../../persistence/orderExportRecovery';
 import { readActiveWorkspaceRevision } from '../../persistence/workspaces';
 import { OrderDrawer } from './OrderDrawer';
 import { OrderRecalculationButton } from './OrderRecalculationButton';
@@ -43,12 +44,6 @@ import { checkOrderLines, checkOrderReview } from './orderCollaboration';
 import { SupplierOrdersDrawer } from './SupplierOrdersDrawer';
 
 type ExportMode = 'ALL' | 'REVIEWED';
-export type OrderExportRecord = {
-  orders: WorkflowOrder[];
-  allowBelowThreshold: boolean;
-  time: string;
-  previousExports: ReadonlyMap<string, string | undefined>;
-};
 type Exclusion = { orderIds: string[]; skuCode: string; excluded: boolean };
 
 const staleExportMessage =
@@ -89,11 +84,15 @@ function renderOrderMovement(line: OrderLine) {
 export function OrdersPage({
   onReconcile,
   pendingExport: pendingFromApp,
+  restoringExport = false,
+  exportRecoveryStored = true,
   onPendingExportChange,
 }: {
   onReconcile?: (orderIds: string[]) => void;
   pendingExport?: OrderExportRecord | null;
-  onPendingExportChange?: (record: OrderExportRecord | null) => void;
+  restoringExport?: boolean;
+  exportRecoveryStored?: boolean;
+  onPendingExportChange?: (record: OrderExportRecord | null) => Promise<void>;
 } = {}) {
   const { state, set, commit, saving, shared } = useStore();
   const staleOrders = ordersNeedRecalculation(state.rebalance);
@@ -123,6 +122,7 @@ export function OrdersPage({
   const [localPendingExport, setLocalPendingExport] = useState<OrderExportRecord | null>(null);
   const pendingExport = pendingFromApp === undefined ? localPendingExport : pendingFromApp;
   const setPendingExport = onPendingExportChange ?? setLocalPendingExport;
+  const exportRecoveryInProgress = restoringExport || Boolean(pendingExport);
   const [orderError, setOrderError] = useState('');
   const [exclusion, setExclusion] = useState<Exclusion | null>(null);
   const [reviewOnly, setReviewOnly] = usePreference('orders:reviewOnly', false);
@@ -209,6 +209,7 @@ export function OrdersPage({
         Повторить запись отметки
       </Button>
       {readOnly && <small> Для записи нужно право редактирования.</small>}
+      {!exportRecoveryStored && <small> Повторите запись перед закрытием или обновлением вкладки.</small>}
     </Alert>
   );
   const canOpenReconciliation = (order: WorkflowOrder) =>
@@ -247,7 +248,7 @@ export function OrdersPage({
       const snapshots = new Map((current.exportedOrders ?? []).map((order) => [order.id, order]));
       const recorded = new Set<string>();
       skipped = 0;
-      for (const { reviewed, manualEditCount, ...order } of exported) {
+      for (const order of exported) {
         const previous = snapshots.get(order.id);
         if (exportSnapshot(previous) !== previousExports.get(order.id)) {
           // A delayed retry must preserve an export saved by another operator after this download began.
@@ -280,14 +281,16 @@ export function OrdersPage({
 
   async function recordDownload(orders: WorkflowOrder[], success: string, allowBelowThreshold = false) {
     const record = {
-      orders, allowBelowThreshold, time: new Date().toISOString(),
+      orders: orders.map(({ reviewed, manualEditCount, ...order }) => order),
+      allowBelowThreshold,
+      time: new Date().toISOString(),
       previousExports: new Map(orders.map(({ id }) => [id, exportSnapshot(savedExports.get(id))])),
     };
     try {
       const skipped = await markExported(record);
       set({ toast: skipped ? `${success} ${newerExportNotice}` : success });
     } catch {
-      setPendingExport(record);
+      await setPendingExport(record);
       set({ toast: 'Скачивание запущено. Не удалось записать версию выгрузки.' });
     }
   }
@@ -297,7 +300,7 @@ export function OrdersPage({
     setBusy('Запись отметки…');
     try {
       const skipped = await markExported(pendingExport);
-      setPendingExport(null);
+      await setPendingExport(null);
       set({ toast: skipped ? newerExportNotice : 'Версия выгрузки сохранена.' });
     } catch {
       set({ toast: 'Версия выгрузки ещё не записана. Повторите попытку.' });
@@ -307,7 +310,7 @@ export function OrdersPage({
   }
 
   async function zip(mode: ExportMode, inFilter = false) {
-    if (pendingExport || busy || orderActionsDisabled) return;
+    if (exportRecoveryInProgress || busy || orderActionsDisabled) return;
     const candidates = mode === 'REVIEWED' ? reviewedExportable : exportable;
     const target = inFilter ? candidates.filter((order) => visibleOrderIds.has(order.id)) : candidates;
     if (target.length === 0) return;
@@ -331,7 +334,7 @@ export function OrdersPage({
   }
 
   async function excel(supplier: string, mode: ExportMode) {
-    if (pendingExport || busy || orderActionsDisabled) return;
+    if (exportRecoveryInProgress || busy || orderActionsDisabled) return;
     const supplierOrders = orders.filter(
       (order) =>
         order.supplier === supplier &&
@@ -492,7 +495,7 @@ export function OrdersPage({
     order: WorkflowOrder,
     allowBelowThreshold: boolean,
   ) {
-    if (pendingExport || busy || orderActionsDisabled) return;
+    if (exportRecoveryInProgress || busy || orderActionsDisabled) return;
     setExportError('');
     const hardBlockers = order.blockers.filter(
       (blocker) => blocker !== 'Ниже минимальной суммы',
@@ -533,7 +536,7 @@ export function OrdersPage({
         </div>
         <div className="export-actions">
           <Button
-            disabled={exportable.length === 0 || Boolean(busy || orderActionsDisabled || pendingExport)}
+            disabled={exportable.length === 0 || Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)}
             onClick={() => zip('ALL')}
           >
             {busy || `ZIP по всей сети (${exportable.length})`}
@@ -541,7 +544,7 @@ export function OrdersPage({
           <Button
             className="secondary"
             disabled={
-              reviewedExportable.length === 0 || Boolean(busy || orderActionsDisabled || pendingExport)
+              reviewedExportable.length === 0 || Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)
             }
             onClick={() => zip('REVIEWED')}
           >
@@ -613,7 +616,7 @@ export function OrdersPage({
             Изменившиеся заказы ({affected.length}) · снять фильтр
           </Button>}
           {(supplierQuery || reviewOnly || affected.length > 0) && <Button className="secondary"
-            disabled={Boolean(busy || orderActionsDisabled || pendingExport) || !exportable.some(({ id }) => visibleOrderIds.has(id))}
+            disabled={Boolean(busy || orderActionsDisabled || exportRecoveryInProgress) || !exportable.some(({ id }) => visibleOrderIds.has(id))}
             onClick={() => void zip('ALL', true)}>ZIP по фильтру</Button>}
           <span>
             В матрице: <strong>{visibleOrders.length}</strong> заказов
@@ -835,7 +838,7 @@ export function OrdersPage({
                           className="secondary"
                           disabled={
                             supplierExportable.length === 0 ||
-                            Boolean(busy || orderActionsDisabled || pendingExport)
+                            Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)
                           }
                           onClick={() => excel(supplier, 'ALL')}
                         >
@@ -845,7 +848,7 @@ export function OrdersPage({
                           className="secondary"
                           disabled={
                             supplierReviewedExportable.length === 0 ||
-                            Boolean(busy || orderActionsDisabled || pendingExport)
+                            Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)
                           }
                           onClick={() => excel(supplier, 'REVIEWED')}
                         >
@@ -890,7 +893,7 @@ export function OrdersPage({
             amount: thresholdAmount,
           }}
           reviewQueue={reviewOnly}
-          exportDisabled={Boolean(pendingExport)}
+          exportDisabled={exportRecoveryInProgress}
           saving={Boolean(busy || orderActionsDisabled)}
           quantityRestriction={quantityRestriction}
           renderMovement={renderOrderMovement}
