@@ -34,6 +34,7 @@ export function TransferDrawer({
   exportCount,
   onClose,
   stale,
+  replaced = false,
   readOnly = false,
   busy,
   saving,
@@ -55,6 +56,7 @@ export function TransferDrawer({
   exportCount: number;
   onClose: () => void;
   stale: boolean;
+  replaced?: boolean;
   readOnly?: boolean;
   busy: boolean;
   saving: boolean;
@@ -139,7 +141,7 @@ export function TransferDrawer({
   const acceptLabel = query.trim()
     ? `Принять выбранные по фильтру (${routeSelected.length})`
     : `Принять выбранные в перемещении (${routeSelected.length})`;
-  const disabled = stale || busy || readOnly;
+  const disabled = stale || replaced || busy || readOnly;
   const summary = summarizeTransferDocuments([doc]);
   const selectedAmount = summarizeTransferDocuments([
     { ...doc, lines: eligible.filter((line) => line.selected) },
@@ -202,7 +204,10 @@ export function TransferDrawer({
             ×
           </button>
         </div>
-        {stale && (
+        {replaced ? <Alert tone="warning">
+          Перемещения уже рассчитаны заново. Здесь показан предыдущий расчёт.
+          {hasUnsavedQuantities && ' Скопируйте введённые количества, если нужно перенести их в новый расчёт.'}
+        </Alert> : stale && (
           <Alert tone="warning">
             Предложения устарели. Закройте карточку и рассчитайте перемещения
             заново. Принятые строки сохраняются.
@@ -403,6 +408,7 @@ export function TransferDrawer({
                       line={l}
                       draft={quantityDrafts.get(l.id)}
                       disabled={disabled}
+                      readOnly={replaced}
                       quantityDetails={quantityDetails}
                       onDraft={(value) => setQuantityDraft(l.id, value)}
                       onSave={onEditQuantity}
@@ -479,7 +485,7 @@ export function TransferDrawer({
           />
         </div>
         <p className="transfer-scope-note">
-          {hasProposals &&
+          {hasProposals && !replaced &&
             'Принятие — все отмеченные позиции текущего поиска, включая строки за пределами экрана. '}
           {onExportWorkbook && onExport
             ? 'Excel и CSV содержат принятые позиции всего перемещения.'
@@ -511,7 +517,7 @@ export function TransferDrawer({
             )}
             {saving && <small role="status">Сохраняем изменения…</small>}
             {hasUnsavedQuantities && (
-              <small role="status">Сохраните или отмените правки количества.</small>
+              <small role="status">{replaced ? 'Есть несохранённые количества.' : 'Сохраните или отмените правки количества.'}</small>
             )}
           </div>
           <div className="transfer-action-buttons">
@@ -581,7 +587,7 @@ export function TransferDrawer({
             actions={
               <>
                 <Button className="secondary" onClick={() => setDiscardOpen(false)}>
-                  Продолжить редактирование
+                  {replaced ? 'Вернуться к карточке' : 'Продолжить редактирование'}
                 </Button>
                 <Button
                   disabled={busy}

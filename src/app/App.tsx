@@ -62,15 +62,17 @@ export function App() {
   const invoiceDirty = useRef(false);
   const invoiceSelection = useRef<InvoiceDraftSelection | null>(null);
   const [hasInvoiceDraft, setHasInvoiceDraft] = useState(false);
+  const unsavedInvoiceDraft = useCallback(() =>
+    invoiceDirty.current || Boolean(invoiceSelection.current?.hasUnsavedFiles), []);
   const reportInvoiceDraft = useCallback(() => {
-    const dirty = invoiceDirty.current || Boolean(invoiceSelection.current?.hasUnsavedFiles);
+    const dirty = unsavedInvoiceDraft();
     setHasInvoiceDraft(dirty);
     shared?.saves.setDraft('invoice', dirty ? () => {
       invoiceDirty.current = false;
       invoiceSelection.current = null;
       setInvoiceContext((current) => current && { ...current, sequence: current.sequence + 1 });
     } : undefined);
-  }, [shared]);
+  }, [shared, unsavedInvoiceDraft]);
   const rememberInvoiceSelection = useCallback((selection: InvoiceDraftSelection | null) => {
     invoiceSelection.current = selection;
     reportInvoiceDraft();
@@ -338,7 +340,7 @@ export function App() {
     );
   const protectedInvoiceDraft = () => invoiceDirty.current || Boolean(invoiceSelection.current?.hasFiles);
   const leaveInvoice = (navigate: () => void) => {
-    if (state.page === 'invoices' && protectedInvoiceDraft()) {
+    if (shared && state.page === 'invoices' && protectedInvoiceDraft()) {
       setInvoiceExit({ run: navigate, kind: 'leave' });
     } else {
       navigate();
@@ -555,7 +557,7 @@ export function App() {
               />
             ) : <WorkspaceHistoryPage onReconcile={openInvoiceSource} hasInvoiceDraft={hasInvoiceDraft} />
           ) : state.page === 'import' ? (
-            <ImportPage />
+            <ImportPage hasUnsavedInvoiceDraft={unsavedInvoiceDraft} />
           ) : state.page === 'all' ? (
             <DemandPage />
           ) : state.page.startsWith('branch:') ? (

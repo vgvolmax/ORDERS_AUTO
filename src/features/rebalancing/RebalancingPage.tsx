@@ -784,9 +784,7 @@ export function RebalancingPage() {
                 <>
                   <ResultsTable
                     acceptanceCompleted={acceptanceCompleted}
-                    key={`${state.workspaceId}:${state.snapshotId}:${
-                      r.proposal?.runId ?? ''
-                    }`}
+                    key={`${state.workspaceId}:${state.snapshotId}`}
                     proposal={r.proposal}
                     accepted={r.accepted}
                     selected={decisions.selectedLineIds}

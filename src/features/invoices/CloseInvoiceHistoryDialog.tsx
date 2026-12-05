@@ -1,4 +1,6 @@
 import { useState, type ReactNode } from 'react';
+import { useAppBoxDraft } from '../../app/useAppBoxDraft';
+import { useBeforeUnloadWarning } from '../../app/useBeforeUnloadWarning';
 import { Dialog } from '../../components/Dialog';
 import { StatusBadge } from '../../components/StatusBadge';
 import { Alert, Button, Input, Select } from '../../components/ui';
@@ -31,19 +33,23 @@ export function CloseInvoiceHistoryDialog({ groups, previous, initialName, initi
   onSave: (supplier: { name: string; inn: string }, decisions: ReadonlyMap<string, HistoryDecision>) => Promise<void>;
   onConfirm: (supplier: { name: string; inn: string }, keys: string[]) => Promise<void>;
 }) {
+  const [initialParty] = useState({ name: initialName, inn: initialInn });
   const [name, setName] = useState(initialName);
   const [inn, setInn] = useState(initialInn);
   const [verified, setVerified] = useState(false);
   const [error, setError] = useState('');
   const [decisions, setDecisions] = useState(new Map<string, HistoryDecision>());
+  const dirty = name !== initialParty.name || inn !== initialParty.inn || verified || decisions.size > 0;
+  useAppBoxDraft(dirty, onClose);
+  useBeforeUnloadWarning(dirty);
   const disabled = busy || Boolean(unavailable);
   const oldLines = new Map(previous.flatMap((order) => order.positions).map((line) => [line.key, line]));
   const rows = groups.filter(historyGroupNeedsReview).flatMap((group) => group.lines.map((line) => ({ group, line })));
 
-  function getDecision({ group, line }: Entry): HistoryDecision {
+  function defaultDecision({ group, line }: Entry): HistoryDecision {
     const defaults = historyDefaultQuantity(group, line.requested);
     const old = oldLines.get(line.key);
-    return decisions.get(line.key) ?? {
+    return {
       qty: defaults === null ? (old ? String(Math.min(old.invoiced, line.requested)) : '') : String(defaults),
       reason: confirmations.has(line.key) ? 'confirmed'
         : old?.reason === 'buyer' && (defaults ?? old.invoiced) === 0 ? 'buyer'
@@ -51,8 +57,20 @@ export function CloseInvoiceHistoryDialog({ groups, previous, initialName, initi
     };
   }
 
+  function getDecision(entry: Entry) {
+    return decisions.get(entry.line.key) ?? defaultDecision(entry);
+  }
+
   function update(entry: Entry, change: Partial<HistoryDecision>) {
-    setDecisions((before) => new Map(before).set(entry.line.key, { ...getDecision(entry), ...change }));
+    setDecisions((before) => {
+      const key = entry.line.key;
+      const defaults = defaultDecision(entry);
+      const decision = { ...(before.get(key) ?? defaults), ...change };
+      const next = new Map(before);
+      if (decision.qty === defaults.qty && decision.reason === defaults.reason) next.delete(key);
+      else next.set(key, decision);
+      return next;
+    });
   }
 
   const columns: VirtualColumn<Entry>[] = [
