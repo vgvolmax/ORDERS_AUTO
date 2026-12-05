@@ -14,6 +14,7 @@ export function TransferQuantityEditor({
   line,
   draft,
   disabled,
+  readOnly = false,
   quantityDetails,
   onDraft,
   onSave,
@@ -21,6 +22,7 @@ export function TransferQuantityEditor({
   line: TransferDocumentLine;
   draft: string | undefined;
   disabled: boolean;
+  readOnly?: boolean;
   quantityDetails: ReadTransferQuantity | undefined;
   onDraft: (value: string | undefined) => void;
   onSave: (sourceLineId: string, qty: number) => Promise<void>;
@@ -63,7 +65,7 @@ export function TransferQuantityEditor({
 
   // Embedded hosts can block native form submission.
   async function saveQuantity() {
-    if (draft === undefined || validation || disabled || savingRef.current) return;
+    if (draft === undefined || validation || disabled || readOnly || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setSaveError('');
@@ -91,7 +93,7 @@ export function TransferQuantityEditor({
       <div className="transfer-quantity-controls">
         <input
           ref={inputRef}
-          type="number"
+          type={readOnly ? 'text' : 'number'}
           className="input"
           min={1}
           max={details?.maxQty}
@@ -100,8 +102,8 @@ export function TransferQuantityEditor({
           aria-invalid={Boolean(error)}
           aria-describedby={error || warnings.length ? feedbackId : undefined}
           value={draft ?? line.qty}
-          disabled={disabled}
-          readOnly={saving}
+          disabled={disabled && !readOnly}
+          readOnly={saving || readOnly}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
             event.preventDefault();
@@ -121,7 +123,7 @@ export function TransferQuantityEditor({
               className="secondary"
               aria-label={`Сохранить количество ${line.skuCode}`}
               title="Сохранить количество (Enter)"
-              disabled={disabled || saving || Boolean(validation)}
+              disabled={disabled || readOnly || saving || Boolean(validation)}
             >
               <BrandIcon name="check" />
             </Button>

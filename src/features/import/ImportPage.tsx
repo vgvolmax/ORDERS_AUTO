@@ -13,7 +13,7 @@ import { canonicalMinMaxReport } from '../../domain/minMaxReportKey';
 import { collectPurchasingIssues } from '../../domain/purchasingIssues';
 import { SharedCatalogPanel } from '../suppliers/SharedCatalogPanel';
 
-export function ImportPage() {
+export function ImportPage({ hasUnsavedInvoiceDraft }: { hasUnsavedInvoiceDraft?: () => boolean } = {}) {
   const { state, set, commit, saving, shared } = useStore();
   const canImportSuppliers = !shared || shared.editable;
   const canImportMinMax = shared?.openReport
@@ -26,6 +26,8 @@ export function ImportPage() {
       : undefined;
   const reads = useRef({ min: 0, sup: 0 });
   const pendingReads = useRef(new Set<'min' | 'sup'>());
+  const confirmImport = useRef<((proceed: boolean) => void) | null>(null);
+  const [confirmingImport, setConfirmingImport] = useState(false);
   const [duplicate, setDuplicate] = useState<File | null>(null);
   const [failures, setFailures] = useState({ min: '', sup: '' });
   const configured = state.supplierAssignments !== undefined;
@@ -47,6 +49,8 @@ export function ImportPage() {
     const active = pendingReads.current;
     const tokens = reads.current;
     return () => {
+      confirmImport.current?.(false);
+      confirmImport.current = null;
       if (!active.size) return;
       for (const kind of active) tokens[kind]++;
       set({
@@ -56,6 +60,12 @@ export function ImportPage() {
       active.clear();
     };
   }, []);
+
+  function finishConfirmation(proceed: boolean) {
+    confirmImport.current?.(proceed);
+    confirmImport.current = null;
+    setConfirmingImport(false);
+  }
 
   const supplierResolutionSummary = useMemo(() => {
     if (!ready) return null;
@@ -116,6 +126,13 @@ export function ImportPage() {
           else set({ toast: 'Этот отчёт MIN/MAX уже загружен. Продолжайте работу в текущем сеансе.' });
           return;
         }
+      }
+      if (!shared && kind === 'min' && hasUnsavedInvoiceDraft?.()) {
+        const proceed = await new Promise<boolean>((resolve) => {
+          confirmImport.current = resolve;
+          setConfirmingImport(true);
+        });
+        if (!proceed || reads.current.min !== token) return;
       }
       const ref = {
         fileId: crypto.randomUUID(),
@@ -326,6 +343,14 @@ export function ImportPage() {
         </>}>
           <p>Активный файл: {state.minMaxFileName}. Выбранный файл: {duplicate.name}.</p>
           <p>В новом сеансе останутся условия и маршруты. Перемещения, правки и отметки текущего сеанса сохранятся в истории.</p>
+        </Dialog>
+      )}
+      {confirmingImport && (
+        <Dialog title="Загрузить новый отчёт MIN/MAX?" onClose={() => finishConfirmation(false)} actions={<>
+          <Button className="secondary" onClick={() => finishConfirmation(false)}>Отмена</Button>
+          <Button onClick={() => finishConfirmation(true)}>Загрузить отчёт</Button>
+        </>}>
+          <p>При открытии нового сеанса несохранённый черновик сверки, включая добавленные счета и ручные правки, будет сброшен.</p>
         </Dialog>
       )}
     </main>

@@ -91,9 +91,10 @@ export function ResultsTable({
       scope,
     ],
   );
-  const [openedDocument, setOpenedDocument] = useState<TransferDocument | null>(
-    null,
-  );
+  const [openedDocument, setOpenedDocument] = useState<{
+    document: TransferDocument;
+    runId: string | undefined;
+  } | null>(null);
   const lastAcceptance = useRef(acceptanceCompleted);
   useLayoutEffect(() => {
     if (lastAcceptance.current === acceptanceCompleted) return;
@@ -124,12 +125,13 @@ export function ResultsTable({
     () => buildTransferDirections(allDocs),
     [allDocs],
   );
-  // Keep the parent modal mounted when revoking the last line removes its route.
-  // The confirmation can then close before the operator closes the inspector.
+  const replaced = openedDocument !== null && openedDocument.runId !== proposal?.runId;
+  // Keep the old lines visible when a colleague replaces this calculation.
+  // The editor still owns unsaved quantities for those lines.
   const opened =
     openedDocument &&
-    (docs.find((doc) => doc.id === openedDocument.id) ?? {
-      ...openedDocument,
+    (replaced ? openedDocument.document : docs.find((doc) => doc.id === openedDocument.document.id) ?? {
+      ...openedDocument.document,
       lines: [],
       skuCount: 0,
       totalAmount: 0,
@@ -321,7 +323,7 @@ export function ResultsTable({
                         '→',
                         doc.toName,
                       ].join(' ')}
-                      onClick={() => setOpenedDocument(doc)}
+                      onClick={() => setOpenedDocument({ document: doc, runId: proposal?.runId })}
                     >
                       <strong>
                         {doc.totalAmount === null
@@ -386,23 +388,24 @@ export function ResultsTable({
           selected={selectedIds}
           onSelection={onSelection}
           onReject={onReject}
-          onRevoke={readOnly ? undefined : onRevoke}
-          onRevokeMany={readOnly ? undefined : onRevokeMany}
+          onRevoke={readOnly || replaced ? undefined : onRevoke}
+          onRevokeMany={readOnly || replaced ? undefined : onRevokeMany}
           onAccept={onAccept}
-          onExport={() => onExport(opened.id)}
+          onExport={replaced ? undefined : () => onExport(opened.id)}
           onExportWorkbook={
-            onExportWorkbook ? () => onExportWorkbook(opened.id) : undefined
+            onExportWorkbook && !replaced ? () => onExportWorkbook(opened.id) : undefined
           }
-          onEditQuantity={readOnly ? undefined : onEditQuantity}
-          quantityDetails={quantityDetails}
-          directionsBySku={directionsBySku}
+          onEditQuantity={readOnly && !replaced ? undefined : onEditQuantity}
+          quantityDetails={replaced ? undefined : quantityDetails}
+          directionsBySku={replaced ? undefined : directionsBySku}
           exportCount={
             allDocs
               .find((doc) => doc.id === opened.id)
               ?.lines.filter((line) => line.decision === 'ACCEPTED').length ?? 0
           }
           onClose={() => setOpenedDocument(null)}
-          readOnly={readOnly}
+          readOnly={readOnly || replaced}
+          replaced={replaced}
           stale={stale}
           busy={busy}
           saving={acceptingDisabled}

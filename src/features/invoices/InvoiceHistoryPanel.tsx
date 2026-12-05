@@ -28,6 +28,7 @@ const date = (value: string) => new Date(value).toLocaleDateString('ru-RU');
 export function InvoiceHistoryPanel({
   active = true,
   records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, saveRecovery, sessionTitle, onReload, onRefresh, onOpen,
+  openingSession = false, openFeedback,
 }: {
   active?: boolean;
   records: InvoiceHistoryRecord[];
@@ -37,10 +38,12 @@ export function InvoiceHistoryPanel({
   readOnly?: boolean;
   writeBlocked?: boolean;
   saveRecovery?: ReactNode;
+  openingSession?: boolean;
+  openFeedback?: ReactNode;
   sessionTitle: (record: InvoiceHistoryRecord) => string | undefined;
   onReload: () => void;
   onRefresh: (records: InvoiceHistoryRecord[]) => void;
-  onOpen: (record: InvoiceHistoryRecord) => void;
+  onOpen: (record: InvoiceHistoryRecord) => Promise<boolean>;
 }) {
   const [view, setView] = useState<InvoiceHistoryView>('supplier');
   const [filters, setFilters] = useState<InvoiceHistoryFilters>({});
@@ -84,6 +87,15 @@ export function InvoiceHistoryPanel({
       setView('supplier');
     }
   };
+
+  async function openFromDetails(record: InvoiceHistoryRecord, detailsKey: string) {
+    if (sessionTitle(record) === undefined) {
+      setDetailKey(null);
+      await onOpen(record);
+      return;
+    }
+    if (await onOpen(record)) setDetailKey((current) => current === detailsKey ? null : current);
+  }
 
   const columns: VirtualColumn<InvoiceHistorySummary>[] = [
     { key: 'identity', header: view === 'supplier' ? 'Юрлицо поставщика' : 'Артикул', width: 'minmax(150px, 1.3fr)', sticky: true,
@@ -227,20 +239,20 @@ export function InvoiceHistoryPanel({
       </Select></label>
       <label>Минимум заказов<Input type="number" min="0" step="1" value={minimum} onChange={(event) => setMinimum(event.target.value)} /></label>
     </div>
+    {!detail && openFeedback}
     <VirtualTable rows={summaries} columns={columns} getRowKey={(row) => row.key} maxHeight="min(55vh, 600px)"
       emptyMessage={records.length ? 'По выбранным условиям завершённых сверок нет.' : 'Завершите первую сверку, чтобы появилась история.'} />
     {unfinished.length > 0 && <details>
       <summary>Незавершённые сверки ({unfinished.length})</summary>
       <ul>{unfinished.map((record) => <li key={record.id}>
-        <button type="button" className="invoice-history-link" onClick={() => onOpen(record)}>
+        <button type="button" className="invoice-history-link" disabled={openingSession} onClick={() => void onOpen(record)}>
           {lastInvoiceHistoryDocuments(record)?.supplier.name} · {record.orderIds.length} заказов · {date(record.revisions.at(-1)!.at)}
         </button>
       </li>)}</ul>
     </details>}
-    {detail && <HistoryDetails summary={detail} sessionTitle={sessionTitle} onClose={() => setDetailKey(null)} onOpen={(record) => {
-      setDetailKey(null);
-      onOpen(record);
-    }} />}
+    {detail && <HistoryDetails summary={detail} sessionTitle={sessionTitle} openingSession={openingSession}
+      openFeedback={openFeedback} onClose={() => setDetailKey(null)}
+      onOpen={(record) => void openFromDetails(record, detail.key)} />}
     {detailKey !== null && !detail && <Dialog title="История сверки обновилась" onClose={() => setDetailKey(null)}>
       <p>В выбранной группе больше нет завершённых сверок. Актуальные сведения доступны в сводке.</p>
     </Dialog>}
@@ -259,9 +271,11 @@ export function InvoiceHistoryPanel({
   </section>;
 }
 
-function HistoryDetails({ summary, sessionTitle, onClose, onOpen }: {
+function HistoryDetails({ summary, sessionTitle, openingSession, openFeedback, onClose, onOpen }: {
   summary: InvoiceHistorySummary;
   sessionTitle: (record: InvoiceHistoryRecord) => string | undefined;
+  openingSession: boolean;
+  openFeedback: ReactNode;
   onClose: () => void;
   onOpen: (record: InvoiceHistoryRecord) => void;
 }) {
@@ -270,10 +284,10 @@ function HistoryDetails({ summary, sessionTitle, onClose, onOpen }: {
       <div className="invoice-identity">
         {sessionTitle(record) ? <>
           <strong>{order.branch}</strong>
-          <button type="button" className="invoice-history-link" onClick={() => onOpen(record)}>
+          <button type="button" className="invoice-history-link" disabled={openingSession} onClick={() => onOpen(record)}>
             Открыть сессию «{sessionTitle(record)}»
           </button>
-        </> : <button type="button" className="invoice-history-link" onClick={() => onOpen(record)}>{order.branch}</button>}
+        </> : <button type="button" className="invoice-history-link" disabled={openingSession} onClick={() => onOpen(record)}>{order.branch}</button>}
         <small>{revision.supplier.name} · ИНН {revision.supplier.inn}</small>
         <small>{order.exportedAt ? date(order.exportedAt) : `Сверка ${date(revision.at)}`}</small>
       </div> },
@@ -299,6 +313,7 @@ function HistoryDetails({ summary, sessionTitle, onClose, onOpen }: {
       </div> },
   ];
   return <Dialog title={`Заказы · ${summary.name}`} size="wide" onClose={onClose}>
+    {openFeedback}
     <VirtualTable rows={summary.details} columns={columns}
       getRowKey={({ record, position }) => JSON.stringify([record.id, position.key])} maxHeight="min(57vh, 600px)" />
   </Dialog>;

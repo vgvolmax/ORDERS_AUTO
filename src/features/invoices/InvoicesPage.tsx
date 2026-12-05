@@ -132,6 +132,9 @@ export function InvoicesPage({
   const [overviewReload, setOverviewReload] = useState(0);
   const [records, setRecords] = useState(noHistory);
   const [recordsError, setRecordsError] = useState('');
+  const [openingSession, setOpeningSession] = useState<string | null>(null);
+  const [sessionOpenFailed, setSessionOpenFailed] = useState(false);
+  const sessionOpening = useRef(false);
   const [closing, setClosing] = useState<{
     orders: readonly EligibleOrder[];
     rows: ReturnType<typeof compareInvoice>;
@@ -598,17 +601,27 @@ export function InvoicesPage({
       return overview?.workspace?.sessions?.get(record.sourceId);
   }
 
-  function openHistoryRecord(record: InvoiceHistoryRecord) {
-    if (historySessionTitle(record) !== undefined) {
-      setRecordsError('');
-      void openInvoiceHistorySession(record.sourceId).catch(() => {
-        setRecordsError('Не удалось открыть сессию. Обновите историю и проверьте доступ.');
-      });
-      return;
+  async function openHistoryRecord(record: InvoiceHistoryRecord) {
+    if (sessionOpening.current) return false;
+    const title = historySessionTitle(record);
+    setSessionOpenFailed(false);
+    if (title !== undefined) {
+      sessionOpening.current = true;
+      setOpeningSession(title);
+      try {
+        await openInvoiceHistorySession(record.sourceId);
+        return true;
+      } catch {
+        setSessionOpenFailed(true);
+        return false;
+      } finally {
+        sessionOpening.current = false;
+        setOpeningSession(null);
+      }
     }
     if (!sources.some(({ id }) => id === record.sourceId)) {
       setRecordsError('Исходный сеанс недоступен. Счета и итоги входят в JSON-копию истории.');
-      return;
+      return false;
     }
     discardInvoiceDraft('Открытие сохранённой сверки сбросит текущий черновик.', 'Открыть сохранённую сверку', () => {
       resetComparison();
@@ -619,6 +632,7 @@ export function InvoicesPage({
       setSelectedIds(record.orderIds);
       setResume(record);
     });
+    return true;
   }
 
   function openCloseHistory(rows: ReturnType<typeof compareInvoice>) {
@@ -820,6 +834,9 @@ export function InvoicesPage({
           readOnly={historyReadOnly}
           writeBlocked={Boolean(historyBlocked)}
           saveRecovery={saveRecovery}
+          openingSession={openingSession !== null}
+          openFeedback={openingSession !== null ? <Alert>Открываем сеанс «{openingSession}»…</Alert>
+            : sessionOpenFailed ? <Alert tone="danger">Не удалось открыть сессию. Попробуйте ещё раз.</Alert> : null}
           onReload={() => setOverviewReload((value) => value + 1)}
           onRefresh={(next) => { setRecords(next); setOverviewReload((value) => value + 1); }}
           sessionTitle={historySessionTitle}
