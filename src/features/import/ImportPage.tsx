@@ -123,6 +123,11 @@ export function ImportPage({ hasUnsavedInvoiceDraft }: { hasUnsavedInvoiceDraft?
         const active = canonicalMinMaxReport(state.minMax, state.minMaxIssues);
         if (incoming === active) {
           if (file.name !== state.minMaxFileName) setDuplicate(file);
+          else if (state.minMaxBranchNamesRepaired && commit) await commit((current) =>
+            reads.current.min === token && current.importEpoch === epoch &&
+            current.minMax === state.minMax && current.minMaxBranchNamesRepaired
+              ? { minMax: current.minMax, toast: 'Написание подразделений в отчёте MIN/MAX исправлено.' }
+              : {});
           else set({ toast: 'Этот отчёт MIN/MAX уже загружен. Продолжайте работу в текущем сеансе.' });
           return;
         }

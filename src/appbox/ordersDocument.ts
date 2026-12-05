@@ -1,5 +1,5 @@
 import {
-  applySharedCatalog, parseSharedCatalog, sharedCatalogFromLocal,
+  applySharedCatalog, parseSharedCatalog, parseSharedCatalogShape, sharedCatalogFromLocal,
   type SharedSupplierCatalog,
 } from '../domain/sharedSupplierCatalog';
 import { applyCatalogChange, type CatalogBase, type CatalogChange } from '../domain/catalogChange';
@@ -25,7 +25,8 @@ import {
 import { createInitialState } from '../app/initialState';
 import { applyQuantityCells, beginQuantityEdit, encodeReviewMask, foldedQuantityRecords, legacyCellPhase, quantityKey, quantityPayload, stockPayload, transferConditionPayload, type QuantityAddress, type QuantityEdit, type TransferStockAddress } from './editableCells';
 import {
-  assignmentPayload, beginAssignmentEdit, catalogPayloadRevision, catalogWithAssignments, hasBusyAssignment, legacyAssignmentPhase,
+  assignmentPayload, assignmentPublication, beginAssignmentEdit, catalogPayloadRevision, catalogWithAssignments,
+  hasBusyAssignment, legacyAssignmentPhase,
   type AssignmentEdit, type CatalogPayload,
 } from './editableCatalog';
 import { createAutosaveLifecycle } from './autosaveLifecycle';
@@ -248,6 +249,12 @@ export class OrdersDocument {
       throw new Error('Не удалось прочитать сеанс закупки в AppBox.');
     const projected = stored && applyQuantityCells(stored.data, snapshot.records, value?.cellPhase ?? legacyCellPhase);
     this.cellKeys = projected?.keys ?? new Map();
+    if (stored && projected?.ordersChanged && stored.data.exportedOrderIds.length) {
+      // The raw snapshot still has the legacy export markers and their original quantities.
+      const { exportedOrders } = stateFromWorkspace(stored);
+      if (exportedOrders && exportedOrders !== stored.data.exportedOrders)
+        projected.data = { ...projected.data, exportedOrders };
+    }
     const workspace = stored && projected ? {
       ...stored,
       workspaceId: snapshot.document.id,
@@ -393,8 +400,8 @@ export class OrdersDocument {
       try {
         const catalogRevision = next === current && revision !== null ? revision
           : await this.publishPayload('catalog', snapshot, {
-            ...parseSharedCatalog(sharedCatalogFromLocal(next)),
-            ...(snapshot.value && store.changes && { assignmentPhase: crypto.randomUUID() }),
+            ...parseSharedCatalogShape(sharedCatalogFromLocal(next)),
+            ...(store.changes && assignmentPublication(snapshot, next.assignments, change.kind === 'assign' ? codes : undefined)),
           } satisfies CatalogPayload, store, async () => {
             if (!store.changes) return;
             const latest = await this.readCatalog(store);
@@ -409,12 +416,20 @@ export class OrdersDocument {
           });
         if (catalogRevision !== revision)
           await reclaim(store, 'catalog', snapshot.records.filter(row => isAddressedRecord(row.id) && !busyAssignmentIds.has(row.id)));
-        this.savedCatalogHeader = catalogRevision;
-        this.savedCatalogDocumentRevision = snapshot.document.revision;
+        // A disjoint SKU save can commit between the busy-field check and the header update.
+        const hasConcurrentAssignment = busyAssignmentIds.size > 0;
+        const refreshed = hasConcurrentAssignment ? await this.readCatalog(store).then(latest => ({
+          catalog: catalogWithAssignments(latest),
+          revision: catalogPayloadRevision(latest),
+          documentRevision: latest.document.revision,
+        })).catch(() => null) : null;
+        const saved = { ...(refreshed?.catalog ?? next), revision: refreshed?.revision ?? catalogRevision };
+        // Keep the prior revision on a refresh failure so the next update check retries the read.
+        this.savedCatalogHeader = refreshed?.revision ?? (hasConcurrentAssignment ? revision : catalogRevision);
+        this.savedCatalogDocumentRevision = refreshed?.documentRevision ?? snapshot.document.revision;
         this.ownedCatalog = true;
-        const saved = { ...next, revision: catalogRevision };
         this.catalog = saved;
-        return { catalog: saved, catalogRevision };
+        return { catalog: saved, catalogRevision: saved.revision };
       } catch (error) {
         const busy = documentErrorCode(error) === 'FIELD_BUSY';
         if (!busy && !isWriteConflict(error) && !(error instanceof WorkspaceConflictError)) throw error;
@@ -485,7 +500,7 @@ export class OrdersDocument {
           const next = applyCatalogChange({ kind: 'assign', command }, base, {
             catalog: openedCatalog, catalogRevision: catalogPayloadRevision(opened.snapshot),
           });
-          parseSharedCatalog(sharedCatalogFromLocal(next));
+          parseSharedCatalogShape(sharedCatalogFromLocal(next));
           const { code, name, article } = product;
           const unit = 'unit' in product ? product.unit : undefined;
           if (guardLost) throw new Error('Сохранение прервалось. Повторите действие.');
@@ -601,6 +616,13 @@ export class OrdersDocument {
     if (address.kind === 'transfer-minimum') {
       return { value: getTransferAmountFilter(state.rebalance.config).threshold, encode: (qty: number) => ({ qty }) };
     }
+    if (address.kind === 'transfer-condition') {
+      return { value: state.rebalance.config.receiverPct, encode: (qty: number) => {
+        const condition = { field: 'receiverPct', value: qty } as const;
+        if (!isTransferConditionChange(condition)) throw new Error('Введите цель от 0 до 100%.');
+        return { condition };
+      } };
+    }
     if (address.kind === 'order') {
       if (ordersNeedRecalculation(state.rebalance)) throw new Error('Сначала пересчитайте заказы.');
       const order = derive(state).projection.orders.find(candidate => candidate.branch === address.branch &&
@@ -714,7 +736,7 @@ export class OrdersDocument {
             if (!current.workspace || current.document.id !== latest.document.id ||
               (current.value?.cellPhase ?? legacyCellPhase) !== phase)
               throw Object.assign(new Error('Сеанс обновился. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
-            await this.checkCatalog();
+            if (address.kind !== 'transfer-condition') await this.checkCatalog();
             const base = current.value && joinWorkspace(current.value).data;
             const quantity = this.quantityValue(current.workspace, address, base ?? current.workspace.data);
             if (address.kind === 'transfer' && reserved && quantity.stock) {

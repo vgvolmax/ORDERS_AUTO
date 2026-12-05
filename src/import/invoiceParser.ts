@@ -9,6 +9,7 @@ type Cells = Map<number, XLSX.CellObject>;
 type SheetRows = Array<[number, Cells]>;
 
 interface Header {
+  rowNumber: number;
   code: number;
   article: number;
   name: number;
@@ -72,7 +73,7 @@ export function selectInvoiceSheets(
 class AmbiguousInvoiceHeaderError extends Error {}
 
 const FIXED_HEADER: Header = {
-  code: -1, article: 8, name: 12, quantity: 40, unit: 46, price: 47, amount: 67,
+  rowNumber: -1, code: -1, article: 8, name: 12, quantity: 40, unit: 46, price: 47, amount: 67,
 };
 const CODE_HEADERS = new Set(['код1с', 'код1c', 'кодноменклатуры1с', 'кодноменклатуры1c']);
 const FIXED_LAYOUT_WARNING = 'Колонки счёта определены по шаблону поставщика: артикул — I, количество — AO, цена — AV.';
@@ -159,6 +160,7 @@ function findHeader(cells: Cells): Header | null {
   const amount = amountEntry ? selected(amounts, 'Сумма')![0] : -1;
 
   return {
+    rowNumber: find((label, column) => label === 'пп' || /^№(?:\s*п\s*\/?\s*п)?\.?$/iu.test(normalizeText(cells.get(column)?.v))),
     code,
     article,
     name: find((label) => /^(товар|номенклат|наименование)/.test(label)),
@@ -270,10 +272,20 @@ function parseRows(rows: SheetRows, initialHeader: Header, firstHeaderRow: numbe
     const price = invoiceUnitPrice(priceCell, quantity, amount);
     if (rowIndex < firstHeaderRow && ((!article && !code) || quantity === null)) continue;
     if (!article && !code) {
-      if (name && (quantityCell || priceCell || amountCell)) {
-        skippedRows++;
-        warnings.push(`В строке ${row} счёта отсутствуют артикул и Код 1С. Строка пропущена.`);
+      if (name) {
+        if (!quantityCell && !priceCell && !amountCell) continue;
+      } else {
+        const rowNumber = identifier(cells.get(header.rowNumber));
+        const numbered = /^\d*[1-9]\d*$/.test(rowNumber);
+        const hasCostEntry = [priceCell, amountCell].some((cell) => normalizeText(cell?.v) !== '' && !isSummary(cell?.v));
+        const hasProductValues = (quantity !== null && (unit !== '' || numbered || hasCostEntry)) ||
+          (price !== null && amount !== null);
+        if (!hasProductValues) continue;
+        const firstNumericColumn = Math.min(header.quantity, ...[header.price, header.amount].filter((column) => column >= 0));
+        if ([...cells].some(([column, cell]) => column < firstNumericColumn && isSummary(cell.v))) continue;
       }
+      skippedRows++;
+      warnings.push(`В строке ${row} счёта отсутствуют артикул и Код 1С. Строка пропущена.`);
       continue;
     }
     if (quantity === null) {

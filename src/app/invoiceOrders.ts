@@ -23,8 +23,9 @@ export function canReconcileOrder(order: WorkflowOrder, exported: boolean): bool
 
 function recordedInvoiceOrders(state: AppState): InvoiceOrder[] {
   return (state.exportedOrders ?? []).map((order) => ({
-    ...order, status: 'EXPORTED', reviewed: false, manualEditCount: 0,
-    exported: true, archivedBasis: 'export',
+    ...order, status: order.archivedBasis === 'session' ? order.status : 'EXPORTED',
+    reviewed: false, manualEditCount: 0,
+    exported: true, archivedBasis: order.archivedBasis ?? 'export',
   }));
 }
 

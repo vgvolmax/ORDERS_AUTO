@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
+import { createInitialState } from '../../src/app/initialState';
+import { derive } from '../../src/app/selectors';
 import { parseMinMaxWorkbook } from '../../src/import/minMaxParser';
 import { buildMinMaxFixture, buildWorkbook } from '../fixtures/workbookBuilders';
 
@@ -51,6 +53,33 @@ const minMaxHeader = [
   'Код', 'Артикул', 'Номенклатура', 'Количество',
   'Минимальный остаток', 'Максимальный остаток', 'Цена',
 ];
+
+it.each(['Итого', ' ВСЕГО\u00a0'])('keeps the numeric %s footer out of purchase orders', (footer) => {
+  const parsed = parseMinMaxWorkbook(buildWorkbook([
+    minMaxHeader,
+    ['SKU1', 'A', 'Товар 1', 1, null, null, 100],
+    [null, null, 'Ленина', 1, 2, 5],
+    ['SKU2', 'B', 'Товар 2', 0, null, null, 200],
+    [null, null, 'Ленина', 0, 3, 10],
+    [null, null, 'Всего складов', 0, 1, 2],
+    [null, null, footer, 1, 5, 15],
+  ]));
+  expect(parsed.fatal).toBe(false);
+  expect(parsed.issues).toEqual([]);
+  expect(parsed.data?.branches).toEqual(['Ленина', 'Всего складов']);
+
+  const supplier = 'ИП Баранов Роман Борисович';
+  const state = createInitialState({
+    minMax: parsed.data,
+    minMaxIssues: parsed.issues,
+    supplierAssignments: ['SKU1', 'SKU2'].map((skuCode) => ({ skuCode, primary: supplier, additional: [] })),
+  });
+  expect(derive(state).projection.orders.map(({ branch, totalQty, totalAmount, status }) =>
+    [branch, totalQty, totalAmount, status])).toEqual([
+    ['Ленина', 14, 2400, 'READY'],
+    ['Всего складов', 2, 400, 'READY'],
+  ]);
+});
 
 it.each([[-5, 10], [0, -1]])('reports negative MIN=%s MAX=%s without dropping the source row', (min, max) => {
   const result = parseMinMaxWorkbook(buildWorkbook([

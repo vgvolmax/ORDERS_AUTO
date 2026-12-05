@@ -12,6 +12,8 @@ import type {
 } from '../domain/workspace';
 
 export interface AppState extends WorkspaceData {
+  /** A legacy branch spelling was repaired on read and can be saved with the next write. */
+  minMaxBranchNamesRepaired?: true;
   catalog: SupplierCatalog | null;
   workspaceId: string;
   workspaceRevision: number;

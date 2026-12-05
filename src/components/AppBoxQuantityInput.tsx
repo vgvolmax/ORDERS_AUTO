@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type InputHTMLAttributes } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type InputHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import type { QuantityAddress } from '../appbox/editableCells';
 import type { QuantityEditor } from '../appbox/quantityEditor';
@@ -6,31 +6,40 @@ import './AppBoxQuantityInput.css';
 
 type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'>;
 
-export function AppBoxQuantityInput({ address, editor, busy, value, validate, onDraftChange, className = '', ...props }: InputProps & {
+export function AppBoxQuantityInput({ address, editor, busy, value, validate, onDraftChange, className = '', inputType = 'number', ...props }: InputProps & {
   address: QuantityAddress;
   editor: QuantityEditor;
   busy: boolean;
   value: number;
   validate?: (text: string) => string | undefined;
   onDraftChange?: (text: string | undefined) => void;
+  inputType?: 'number' | 'range';
 }) {
   const feedbackId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const label = props['aria-label'];
+  const range = inputType === 'range';
   const [pointer, setPointer] = useState<{ left: number; top: number }>();
   const [justBlocked, setJustBlocked] = useState(false);
   const draft = useSyncExternalStore(editor.subscribe, () => editor.get(address));
   const setting = address.kind === 'order-minimum' || address.kind === 'transfer-minimum' ? address.kind : null;
+  const receiverTarget = address.kind === 'transfer-condition';
   useEffect(() => {
     if (setting) return () => editor.detach({ kind: setting });
-  }, [editor, setting]);
+    if (receiverTarget) return () => editor.detach({ kind: 'transfer-condition', field: 'receiverPct' });
+  }, [editor, setting, receiverTarget]);
   const blocked = !draft && (busy || justBlocked);
   const phase = draft?.phase;
+  useEffect(() => {
+    if (range && phase === 'editing') inputRef.current?.focus({ preventScroll: true });
+  }, [range, phase]);
   const validation = phase === 'editing' && draft ? validate?.(draft.text) ||
     (draft.text === '' || !Number.isFinite(Number(draft.text)) || Number(draft.text) < 0
       ? 'Введите неотрицательное количество.' : '') : '';
   const feedback = phase === 'opening' ? 'Открываем поле…' : draft?.error;
   const error = Boolean(draft?.error || validation);
   const active = phase === 'editing' || phase === 'saving' || phase === 'lost';
+  const displayed = active ? draft!.text : value;
   function open(reopen = false) {
     if (props.disabled || phase === 'opening' || (active && !reopen)) return;
     if (phase === 'error') editor.cancel(address);
@@ -56,7 +65,9 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
   }
   return <>
     <span
-      className={phase === 'lost' ? 'appbox-quantity appbox-quantity-lost' : 'appbox-quantity'}
+      className={[
+        'appbox-quantity', range && 'appbox-quantity-range', phase === 'lost' && 'appbox-quantity-lost',
+      ].filter(Boolean).join(' ')}
       data-inline-escape={draft ? '' : undefined}
       onKeyDown={event => {
         if (event.key === 'Escape' && draft && phase !== 'saving' && !event.nativeEvent.isComposing) {
@@ -79,13 +90,15 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
       }}
     >
       <input {...props}
+        ref={inputRef}
         className={`input ${className}${blocked ? ' appbox-quantity-busy' : ''}`}
-        type={phase === 'lost' ? 'text' : 'number'}
+        type={phase === 'lost' ? 'text' : inputType}
         min={props.min ?? 0}
         step={props.step ?? 'any'}
-        value={active ? draft!.text : value}
-        disabled={phase !== 'lost' && props.disabled}
+        value={displayed}
+        disabled={phase !== 'lost' && (props.disabled || (range && phase !== 'editing'))}
         readOnly={phase !== 'editing'}
+        aria-valuetext={range && phase !== 'lost' ? `${displayed}%` : undefined}
         aria-busy={phase === 'opening' || phase === 'saving'}
         aria-description={blocked ? 'Редактируется' : undefined}
         aria-invalid={error}
@@ -107,6 +120,9 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
           }
         }}
       />
+      {range && phase !== 'lost' && <span aria-hidden="true">{displayed}%</span>}
+      {range && !active && phase !== 'opening' && <button type="button" className="link" aria-label={`Изменить · ${label}`}
+        disabled={props.disabled || blocked} onClick={() => open()}>Изменить</button>}
       {(phase === 'editing' || phase === 'saving') && <>
         <button type="button" className="appbox-quantity-action" aria-label={`Сохранить · ${label}`} title="Сохранить (Enter)"
           disabled={phase === 'saving' || Boolean(validation) || props.disabled} onClick={save}>✓</button>

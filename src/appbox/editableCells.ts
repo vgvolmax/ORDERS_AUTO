@@ -1,13 +1,15 @@
 import { getTransferAmountFilter } from '../domain/rebalancing';
 import { applyTransferCondition, isTransferConditionChange, type TransferConditionChange } from '../domain/rebalancing/transferConditions';
 import type { WorkspaceData } from '../domain/workspace';
+import { canonicalLegacyBranch, legacyMinMaxBranchNames } from '../domain/legacyMinMaxBranches';
 import { beginAddressedEdit, isAddressedRecord, type WorkingDocumentStore, type WorkingRecord } from './documentValue';
 
 export type QuantityAddress =
   | { kind: 'order'; branch: string; skuCode: string }
   | { kind: 'transfer'; runId: string; sourceLineId: string }
   | { kind: 'order-minimum' }
-  | { kind: 'transfer-minimum' };
+  | { kind: 'transfer-minimum' }
+  | { kind: 'transfer-condition'; field: 'receiverPct' };
 
 type TransferConditionAddress = { kind: 'transfer-condition'; field: TransferConditionChange['field'] };
 type CellAddress = QuantityAddress | TransferConditionAddress | { kind: 'transfer-stock'; skuCode: string; fromBranchId: string };
@@ -15,8 +17,8 @@ type OrderValue = { qty: number | null; orderId: string; reviewMask?: string | u
 type TransferValue = { qty: number; originalQty?: number };
 type TransferStock = { lines: Record<string, TransferValue> };
 type MinimumValue = { qty: number; reviewMask?: string | undefined };
-type QuantityValue = OrderValue | TransferValue | MinimumValue;
-type QuantityCell = { address: CellAddress; phase: string | null; value: QuantityValue | TransferStock | { condition: TransferConditionChange } | null };
+type QuantityValue = OrderValue | TransferValue | MinimumValue | { condition: TransferConditionChange };
+type QuantityCell = { address: CellAddress; phase: string | null; value: QuantityValue | TransferStock | null };
 export type TransferStockAddress = Extract<CellAddress, { kind: 'transfer-stock' }>;
 
 export interface QuantityEdit {
@@ -105,7 +107,9 @@ export function encodeReviewMask(base: WorkspaceData, current: WorkspaceData, ch
 }
 
 export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRecord[], phase: string) {
-  const activeOrders = new Map<string, { address: Extract<QuantityAddress, { kind: 'order' }>; value: OrderValue }>();
+  const activeOrders = new Map<string, {
+    address: Extract<QuantityAddress, { kind: 'order' }>; value: OrderValue; revision: number; canonical: boolean;
+  }>();
   const activeTransfers = new Map<string, TransferValue>();
   const stockTransfers = new Map<string, TransferValue>();
   const conditions: TransferConditionChange[] = [];
@@ -115,13 +119,20 @@ export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRe
   const reviewIds = snapshotReviewIds(data);
   const invalidated = new Set<string>();
   let revision = 0;
+  let branchNames: ReadonlyMap<string, string> | undefined;
+  const orderAddress = (branch: string, skuCode: string) => ({
+    kind: 'order' as const, skuCode,
+    branch: canonicalLegacyBranch(branch, branchNames ??= legacyMinMaxBranchNames(data.minMax, data.minMaxIssues)),
+  });
   for (const row of rows) {
     if (!isAddressedRecord(row.id)) continue;
-    const { address, phase: savedPhase, value } = readQuantityCell(row);
+    const { address: sourceAddress, phase: savedPhase, value } = readQuantityCell(row);
+    const address = sourceAddress.kind === 'order' ? orderAddress(sourceAddress.branch, sourceAddress.skuCode) : sourceAddress;
     const key = quantityKey(address);
-    if (address.kind !== 'transfer-stock' && address.kind !== 'transfer-condition') keys.set(row.id, key);
+    if (address.kind !== 'transfer-stock') keys.set(row.id, key);
     if (!value) continue;
-    revision = Math.max(revision, row.fieldRevisions.payload ?? row.revision);
+    const cellRevision = row.fieldRevisions.payload ?? row.revision;
+    revision = Math.max(revision, cellRevision);
     if (savedPhase !== phase) continue;
     if ('reviewMask' in value && value.reviewMask) {
       const bits = atob(value.reviewMask);
@@ -133,15 +144,21 @@ export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRe
       conditions.push(value.condition);
     } else if ('lines' in value) {
       for (const [id, transfer] of Object.entries(value.lines)) stockTransfers.set(id, transfer);
-    } else if (address.kind === 'order' && 'orderId' in value) activeOrders.set(key, { address, value });
-    else if (address.kind === 'transfer' && !('orderId' in value) && address.runId === data.rebalance.proposal?.runId) {
+    } else if (address.kind === 'order' && 'orderId' in value) {
+      const current = activeOrders.get(key);
+      const canonical = sourceAddress.kind === 'order' && sourceAddress.branch === address.branch;
+      // Copies can reseed revisions in a different order. A canonical decision
+      // supersedes any legacy alias, including an explicit reset to the calculated quantity.
+      if (!current || (canonical !== current.canonical ? canonical : cellRevision > current.revision))
+        activeOrders.set(key, { address, value, revision: cellRevision, canonical });
+    } else if (address.kind === 'transfer' && !('orderId' in value) && address.runId === data.rebalance.proposal?.runId) {
       activeTransfers.set(address.sourceLineId, value);
     } else if (address.kind === 'order-minimum' && value.qty !== null) orderMinimum = value as MinimumValue;
     else if (address.kind === 'transfer-minimum' && value.qty !== null) transferMinimum = value.qty;
   }
   let result = data;
   if (activeOrders.size || orderMinimum) {
-    const edits = data.edits.filter(({ branch, skuCode }) => !activeOrders.has(quantityKey({ kind: 'order', branch, skuCode })));
+    const edits = data.edits.filter(({ branch, skuCode }) => !activeOrders.has(quantityKey(orderAddress(branch, skuCode))));
     for (const { address: { branch, skuCode }, value: { qty, orderId } } of activeOrders.values()) {
       if (qty !== null) edits.push({ branch, skuCode, qty });
       invalidated.add(orderId);

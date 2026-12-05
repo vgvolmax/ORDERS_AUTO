@@ -23,6 +23,10 @@ import { createSupplierCatalog, type SupplierCatalog } from '../domain/supplierC
 import { snapshotSupplierContext } from '../domain/supplierContext';
 import { freezeAcceptedDocuments } from './acceptedDocumentContext';
 import { activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation, postingTimeoutMs } from '../domain/transferPosting';
+import { canonicalLegacyBranch, legacyMinMaxBranchNames } from '../domain/legacyMinMaxBranches';
+import { RebalanceError } from '../domain/rebalancing/types';
+import type { OrderQtyEdit } from '../domain/types';
+import { canReconcileOrder } from './invoiceOrders';
 
 export function workspaceFromState(state: AppState): StoredWorkspace {
   const {
@@ -75,7 +79,7 @@ export function workspaceFromState(state: AppState): StoredWorkspace {
   };
 }
 export function stateFromWorkspace(w: StoredWorkspace): AppState {
-  return createInitialState({
+  const state = createInitialState({
     ...w.data,
     workspaceId: w.workspaceId,
     workspaceRevision: w.revision,
@@ -83,6 +87,65 @@ export function stateFromWorkspace(w: StoredWorkspace): AppState {
     snapshotId: w.snapshotId,
     workspaceCreatedAt: w.createdAt,
   });
+  const { minMax, minMaxIssues } = state;
+  const names = legacyMinMaxBranchNames(minMax, minMaxIssues);
+  if (!minMax || !names.size) return state;
+
+  const canonical = (branch: string) => canonicalLegacyBranch(branch, names);
+  const edits = new Map<string, OrderQtyEdit>();
+  for (const edit of state.edits) {
+    const branch = canonical(edit.branch);
+    const key = JSON.stringify([edit.skuCode, branch]);
+    // An edit already using the canonical address takes precedence over an obsolete alias.
+    if (branch === edit.branch || !edits.has(key))
+      edits.set(key, branch === edit.branch ? edit : { ...edit, branch });
+  }
+  const normalized: AppState = {
+    ...state,
+    minMaxBranchNamesRepaired: true,
+    minMax: { ...minMax, branchStocks: minMax.branchStocks.map((row) => {
+      const branch = canonical(row.branch);
+      return branch === row.branch ? row : { ...row, branch };
+    }) },
+    minMaxIssues: minMaxIssues.map((issue) => {
+      if (issue.branch === undefined) return issue;
+      const branch = canonical(issue.branch);
+      return branch === issue.branch ? issue : { ...issue, branch };
+    }),
+    edits: [...edits.values()],
+  };
+  if (state.reviewedOrderIds.length || state.exportedOrderIds.length) {
+    const registry = state.rebalance.registry.length
+      ? state.rebalance.registry
+      : minMax.branches.map(name => ({ id: name, name, active: true, aliases: [] }));
+    let unchanged: (id: string) => boolean;
+    try {
+      const originalOrders = derive({ ...state, rebalance: { ...state.rebalance, registry } }).projection.orders;
+      const affected = changedOrderIds(originalOrders, derive(normalized).projection.orders);
+      unchanged = (id) => !affected.has(id);
+      const previousExports = new Set(state.exportedOrderIds.filter(id => affected.has(id)));
+      for (const { id } of state.exportedOrders ?? []) previousExports.delete(id);
+      if (previousExports.size) {
+        const reconstructed = originalOrders
+          .filter(order => previousExports.has(order.id) && canReconcileOrder(order, true))
+          .map(({ reviewed: _reviewed, manualEditCount: _manualEditCount, ...order }) => ({
+            ...order, archivedBasis: 'session' as const,
+          }));
+        if (reconstructed.length) normalized.exportedOrders = [...(state.exportedOrders ?? []), ...reconstructed];
+      }
+    } catch (error) {
+      // Keep damaged reports open for inspection even if their orders cannot be calculated.
+      if (!(error instanceof RebalanceError)) throw error;
+      const affectedBranches = new Set(names.values());
+      unchanged = (id) => {
+        const branch = id.split('\0', 1)[0]!;
+        return !affectedBranches.has(canonical(branch));
+      };
+    }
+    normalized.reviewedOrderIds = state.reviewedOrderIds.filter(unchanged);
+    normalized.exportedOrderIds = state.exportedOrderIds.filter(unchanged);
+  }
+  return normalized;
 }
 function sameRebalanceData(previous: AppState, next: AppState): boolean {
   const keys = new Set([...Object.keys(previous.rebalance), ...Object.keys(next.rebalance)]);
@@ -282,7 +345,7 @@ export function createWorkspaceSession({
         ...(next.catalog && next.catalog !== previous.catalog ? {
           catalog: { expectedRevision: previous.catalog?.revision ?? -1, value: next.catalog },
         } : {}),
-        reuseSources: !replaced && !minMaxChanged && next.suppliers === previous.suppliers &&
+        reuseSources: !replaced && !minMaxChanged && !previous.minMaxBranchNamesRepaired && next.suppliers === previous.suppliers &&
           next.minMaxIssues === previous.minMaxIssues && next.supplierIssues === previous.supplierIssues,
         updateView: viewChanged || replaced || previous.workspaceRevision < 0,
         ...(viewChanged && !replaced && previous.workspaceRevision >= 0
@@ -299,6 +362,7 @@ export function createWorkspaceSession({
       minMaxLoading: update.minMaxLoading ?? state.minMaxLoading,
       supplierLoading: update.supplierLoading ?? state.supplierLoading,
     };
+    delete published.minMaxBranchNamesRepaired;
     reusePurchasingProjection(next, published);
     state = published;
     publish(published);
@@ -347,15 +411,17 @@ export function createWorkspaceSession({
     restore(workspace: StoredWorkspace): Promise<void> {
       const operation = tail.then(async () => {
         assertTransferPostingAvailable(state.rebalance);
-        const next = attachSupplierCatalog(createInitialState({
-          ...workspace.data,
-          rebalance: { ...workspace.data.rebalance, transferPosting: undefined },
+        const { appBoxQuantityRevision: _quantityRevision, minMaxBranchNamesRepaired: _repaired, ...restored } =
+          stateFromWorkspace(workspace);
+        const next = attachSupplierCatalog({
+          ...restored,
+          rebalance: { ...restored.rebalance, transferPosting: undefined },
           importEpoch: state.importEpoch + 1,
           workspaceId: id(),
           snapshotId: workspace.snapshotId,
           workspaceRevision: 0,
           workspaceCreatedAt: new Date().toISOString(),
-        }), state.catalog ?? await recoverCatalog(workspace.data));
+        }, state.catalog ?? await recoverCatalog(workspace.data));
         const stored = workspaceFromState(next);
         if (state.workspaceRevision >= 0)
           stored.previousActive = {

@@ -20,11 +20,13 @@ import { StoreContext } from '../../src/app/appStore';
 import { ImportPage } from '../../src/features/import/ImportPage';
 import { createProposal } from '../../src/app/rebalanceActions';
 import { appliedPosting, rebalanceAppState } from '../fixtures/rebalanceAppState';
-import { workspaceFromState } from '../../src/app/workspaceSession';
+import { stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
+import { derive } from '../../src/app/selectors';
 import { baseState, renderWithStore } from './renderWithStore';
 import {
   buildMinMaxFixture,
   buildSupplierFixture,
+  buildWorkbook,
 } from '../fixtures/workbookBuilders';
 
 function asFile(buffer: ArrayBuffer, name: string, type: string): File {
@@ -313,4 +315,84 @@ it('reparses the same MIN/MAX after upgrading the identifier reader', async () =
     expect(current.data.minMax?.skus[0]?.article).toBe('000123');
     expect(current.workspaceId).not.toBe(original.workspaceId);
   });
+});
+
+it('reopens and repairs a legacy mixed-case MIN/MAX in the same working session', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('scrollTo', vi.fn());
+  const bytes = buildWorkbook([
+    ['Код', 'Артикул', 'Номенклатура', 'Количество', 'Минимальный остаток', 'Максимальный остаток', 'Цена'],
+    ['SKU1', 'A', 'Товар 1', 0, null, null, 100],
+    [null, null, 'Ленина', 0, 1, 5],
+    [null, null, 'Ступино', 0, 1, 2],
+    ['SKU2', 'B', 'Товар 2', 0, null, null, 100],
+    [null, null, 'ЛЕНИНА', 0, 1, 10],
+  ]);
+  const supplier = 'ИП Баранов Роман Борисович';
+  const leninaId = `Ленина\0${supplier}`;
+  const upperId = `ЛЕНИНА\0${supplier}`;
+  const stupinoId = `Ступино\0${supplier}`;
+  const ref = { fileId: 'legacy-file', name: 'week.xlsx', type: '', size: bytes.byteLength, lastModified: 1 };
+  const initial = baseState({
+    workspaceRevision: 0,
+    page: 'orders',
+    minMaxFileName: ref.name,
+    rawImports: { minMax: ref, suppliers: null },
+    minMax: {
+      skus: [
+        { code: 'SKU1', article: 'A', name: 'Товар 1', reportedTotalStock: 0, referencePrice: 100 },
+        { code: 'SKU2', article: 'B', name: 'Товар 2', reportedTotalStock: 0, referencePrice: 100 },
+      ],
+      branches: ['Ленина', 'Ступино'],
+      branchStocks: [
+        { skuCode: 'SKU1', branch: 'Ленина', stock: 0, min: 1, max: 5 },
+        { skuCode: 'SKU1', branch: 'Ступино', stock: 0, min: 1, max: 2 },
+        { skuCode: 'SKU2', branch: 'ЛЕНИНА', stock: 0, min: 1, max: 10 },
+      ],
+    },
+    supplierAssignments: ['SKU1', 'SKU2'].map((skuCode) => ({ skuCode, primary: supplier, additional: [] })),
+    edits: [{ skuCode: 'SKU2', branch: 'ЛЕНИНА', qty: 12 }],
+    reviewedOrderIds: [leninaId, upperId, stupinoId],
+    exportedOrderIds: [leninaId, upperId, stupinoId],
+  });
+  initial.rebalance.registry = initial.minMax!.branches.map((name) => ({ id: name, name, active: true, aliases: [] }));
+  initial.exportedOrders = derive(initial).projection.orders;
+  const original = workspaceFromState(initial);
+  await saveWorkspace(original, -1, [{ ...ref, bytes }]);
+
+  render(<App />);
+  const table = await screen.findByRole('table');
+  expect(within(table).queryAllByRole('columnheader', { name: /ленина/i })).toHaveLength(1);
+  expect(within(table).getByRole('button', { name: /2 SKU · готов/i })).toHaveTextContent(/1\s700/);
+  expect(within(table).getByRole('button', { name: /1 SKU · выгружен/i })).toHaveTextContent('200');
+  expect(await loadActiveWorkspace()).toEqual(original);
+
+  fireEvent.click(screen.getByRole('button', { name: /импорт/i }));
+  const input = await screen.findByLabelText('Выбрать файл Отчёт MIN/MAX');
+  fireEvent.change(input, { target: { files: [asFile(bytes, ref.name, '')] } });
+
+  const repaired = await waitFor(async () => {
+    const saved = (await loadActiveWorkspace())!;
+    expect(saved.data.minMax?.branchStocks.map(({ branch }) => branch)).toEqual(['Ленина', 'Ступино', 'Ленина']);
+    return saved;
+  });
+  expect(repaired).toMatchObject({
+    workspaceId: original.workspaceId,
+    snapshotId: original.snapshotId,
+    revision: original.revision + 1,
+    data: {
+      rawImports: original.data.rawImports,
+      supplierAssignments: original.data.supplierAssignments,
+      edits: [{ skuCode: 'SKU2', branch: 'Ленина', qty: 12 }],
+      reviewedOrderIds: [stupinoId],
+      exportedOrderIds: [stupinoId],
+      exportedOrders: original.data.exportedOrders,
+      rebalance: original.data.rebalance,
+    },
+  });
+  expect(derive(stateFromWorkspace(repaired)).projection.orders[0]?.lines.map(({ skuCode, orderQty }) =>
+    [skuCode, orderQty])).toEqual([['SKU1', 5], ['SKU2', 12]]);
+  fireEvent.change(input, { target: { files: [asFile(bytes, ref.name, '')] } });
+  expect(await screen.findByText(/этот отчёт MIN\/MAX уже загружен/i)).toBeInTheDocument();
+  expect(await loadActiveWorkspace()).toEqual(repaired);
 });

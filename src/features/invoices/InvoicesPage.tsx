@@ -51,7 +51,12 @@ type InvoiceFile = { id: string; name: string } & (
 );
 type Comparison = InvoiceResult & { scope: string; fileVersion: string };
 
-type LoadedHistory = { id: string; revision: number; files: ReadonlyMap<string, string> };
+type LoadedHistory = {
+  id: string;
+  revision: number;
+  files: ReadonlyMap<string, string>;
+  removedFiles: ReadonlySet<string>;
+};
 
 function documentRevision(record: InvoiceHistoryRecord | undefined): number {
   const latest = lastInvoiceHistoryDocuments(record);
@@ -59,7 +64,10 @@ function documentRevision(record: InvoiceHistoryRecord | undefined): number {
 }
 
 function loadedHistoryFiles(record: InvoiceHistoryRecord, files: readonly InvoiceFile[]): LoadedHistory {
-  return { id: record.id, revision: documentRevision(record), files: new Map(files.map((file) => [file.id, fileSelection(file)])) };
+  return {
+    id: record.id, revision: documentRevision(record),
+    files: new Map(files.map((file) => [file.id, fileSelection(file)])), removedFiles: new Set(),
+  };
 }
 
 function fileSelection(file: InvoiceFile): string {
@@ -118,19 +126,28 @@ export function InvoicesPage({
   saveRecovery?: ReactNode;
   initialHistory?: boolean;
 }) {
-  const [basis, setBasis] = useState<InvoiceOrderBasis>('preferred');
+  const [basisSelection, setBasisSelection] = useState<{ value: InvoiceOrderBasis; historyId?: string }>({ value: 'preferred' });
+  const [records, setRecords] = useState(noHistory);
+  const [selectedIds, setSelectedIds] = useState(() => [...new Set(initialOrderIds)]);
+  const basisForSource = (id: string) => {
+    const key = historyOrderKey(id, selectedIds);
+    const record = records.find(({ id }) => id === key);
+    if (basisSelection.historyId !== key && record?.revisions.some(({ kind }) => kind === 'reopened') &&
+      !lastInvoiceHistoryDocuments(record)?.documents.length) return record.basis;
+    return basisSelection.value;
+  };
   const {
     sources, sourceId, selectSource, orders, skuCodes, currentDemand = noDemand,
     loading, error, historyError, historyReadOnly = false, historyWorkspace, historyBlocked,
     pendingRecalculation, transferSaving, verifySource,
-  } = useInvoiceOrders(initialSourceId, basis);
+  } = useInvoiceOrders(initialSourceId, basisForSource);
+  const basis = basisForSource(sourceId);
   const currentSource = sourceId === sources[0]?.id;
   const [view, setView] = useState<'compare' | 'history'>(initialHistory ? 'history' : 'compare');
   const [overview, setOverview] = useState<Awaited<ReturnType<typeof loadInvoiceHistoryOverview>> | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState('');
   const [overviewReload, setOverviewReload] = useState(0);
-  const [records, setRecords] = useState(noHistory);
   const [recordsError, setRecordsError] = useState('');
   const [openingSession, setOpeningSession] = useState<string | null>(null);
   const [sessionOpenFailed, setSessionOpenFailed] = useState(false);
@@ -151,7 +168,6 @@ export function InvoicesPage({
   const archiveNotice = useRef<HTMLDivElement>(null);
   const focusArchiveNotice = useRef(false);
   const focusResult = useRef(false);
-  const [selectedIds, setSelectedIds] = useState(() => [...new Set(initialOrderIds)]);
   const [orderQuery, setOrderQuery] = useState('');
   const [orderStatus, setOrderStatus] = useState('all');
   const [files, setFiles] = useState<InvoiceFile[]>([]);
@@ -204,6 +220,8 @@ export function InvoicesPage({
     (lastInvoiceHistoryDocuments(record)?.documents.length || loadedHistory?.id === historyId) &&
     (loadedHistory?.id !== historyId || loadedHistory.revision !== documentRevision(record)));
   const pendingArchivedFiles = needsArchivedFiles(activeRecord);
+  const archiveCleared = Boolean(saved) && loadedHistory?.id === historyId && !pendingArchivedFiles &&
+    loadedHistory.files.size > 0 && loadedHistory.files.size === loadedHistory.removedFiles.size;
   useLayoutEffect(() => {
     if (!pendingArchivedFiles || !focusArchiveNotice.current) return;
     focusArchiveNotice.current = false;
@@ -506,6 +524,11 @@ export function InvoicesPage({
     const remove = () => {
       cancelAction();
       setFiles((current) => current.filter((item) => item.id !== file.id));
+      if (file.status === 'ready' && !file.data.skippedRows) {
+        setLoadedHistory((current) => current?.files.has(file.id)
+          ? { ...current, removedFiles: new Set([...current.removedFiles, file.id]) }
+          : current);
+      }
     };
     if (file.status === 'ready') withConfirmation(
       'Пересчёт после удаления счёта сбросит ручные правки.', 'Удалить счёт', () => {
@@ -627,7 +650,7 @@ export function InvoicesPage({
       resetComparison();
       discardFile();
       setView('compare');
-      setBasis(record.basis);
+      setBasisSelection({ value: record.basis, historyId: record.id });
       selectSource(record.sourceId);
       setSelectedIds(record.orderIds);
       setResume(record);
@@ -732,6 +755,7 @@ export function InvoicesPage({
       };
       setRecords(await appendInvoiceHistory(record, activeRecord.revisions.length));
       if (latest.current.historyId !== record.id) return;
+      setBasisSelection({ value: record.basis, historyId: record.id });
       if (pendingArchivedFiles && !archivedFilesEdited && !hasEdits) setResume(record);
       setHistoryNotice('Сверка переоткрыта. Проверьте весь комплект и сохраните новый итог.');
     } catch (failure) {
@@ -745,7 +769,9 @@ export function InvoicesPage({
 
   function reloadArchivedFiles(record: InvoiceHistoryRecord) {
     const reload = () => {
+      if (latest.current.historyId !== record.id) return;
       resetComparison();
+      setBasisSelection({ value: record.basis, historyId: record.id });
       setResume(record);
     };
     if (archivedFilesEdited) {
@@ -878,7 +904,7 @@ export function InvoicesPage({
                 const next = event.target.value as InvoiceOrderBasis;
                 withConfirmation('Смена версии заказа сбросит результат и ручные правки.', 'Сменить версию', () => {
                   resetComparison();
-                  setBasis(next);
+                  setBasisSelection({ value: next, historyId });
                 });
               }}>
                 <option value="preferred">Последняя выгрузка, если есть</option>
@@ -990,7 +1016,8 @@ export function InvoicesPage({
               <BrandIcon name="swap" /> {action === 'Сверка…' ? action : 'Сравнить'}
             </Button>
           </div>
-          {!historyReadOnly && completeSelection && !files.length && !reading && !closed && !hasArchivedFiles && <Button className="secondary"
+          {!historyReadOnly && completeSelection && !files.length && !reading && !closed && !pendingArchivedFiles &&
+            (!hasArchivedFiles || archiveCleared) && <Button className="secondary"
             disabled={Boolean(action) || historyBusy || Boolean(historyBlocked) || overlappingHistory}
             onClick={() => openCloseHistory(compareInvoice(selectedOrders, [], skuCodes))}>Зафиксировать отказ без счёта</Button>}
           {reading && <Alert>Читаем счета…</Alert>}

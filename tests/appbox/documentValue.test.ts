@@ -5,17 +5,20 @@ import {
   payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
   type Collection, type SeedRecord, type WorkingDocumentBridge,
 } from '../../src/appbox/documentValue';
-import type { QuantityAddress } from '../../src/appbox/editableCells';
+import { beginQuantityEdit, legacyCellPhase, quantityPayload, type QuantityAddress } from '../../src/appbox/editableCells';
 import { createSupplierCatalog } from '../../src/domain/supplierCatalog';
 import { OrdersDocument } from '../../src/appbox/ordersDocument';
 import { createInitialState } from '../../src/app/initialState';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
+import { selectArchivedInvoiceOrders } from '../../src/app/invoiceOrders';
 import { stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import { createAutosaveLifecycle } from '../../src/appbox/autosaveLifecycle';
 import { historyOrderKey, type InvoiceHistoryRecord } from '../../src/domain/invoiceHistory';
-import { sharedCatalogFromLocal, type SharedSupplierCatalog } from '../../src/domain/sharedSupplierCatalog';
+import {
+  APPBOX_JSON_LIMIT, parseSharedCatalog, sharedCatalogFromLocal, type SharedSupplierCatalog,
+} from '../../src/domain/sharedSupplierCatalog';
 
 type Command = Parameters<WorkingDocumentBridge['command']>[0];
 type RecordValue = Awaited<ReturnType<WorkingDocumentBridge['read']>>['records'][number];
@@ -550,8 +553,9 @@ test('finds an existing legacy report past a damaged archive and uses a content 
   const workspace = (report: typeof minMax, title: string) => workspaceFromState(createInitialState({
     minMax: report, minMaxFileName: title,
   }));
+  const legacyReport = { ...minMax, branchStocks: [{ ...minMax.branchStocks[0]!, branch: 'СКЛАД' }] };
   legacy.seed(await seedPayload('work', {
-    workspace: workspace(minMax, 'Прежний файл.xlsx'), files: [], catalog: null, catalogSource: null,
+    workspace: workspace(legacyReport, 'Прежний файл.xlsx'), files: [], catalog: null, catalogSource: null,
   }));
   const opened: string[] = [];
   const created: string[] = [];
@@ -781,6 +785,58 @@ it('restores the applied ledger in order when one posted movement was revoked', 
 });
 
 
+test('merges legacy branch spellings in shared orders and resets an aliased quantity after reopening', async () => {
+  const doc = memoryDocument('legacy-min-max', true);
+  doc.state.linked = false;
+  const supplier = 'ИП Баранов Роман Борисович';
+  const state = createInitialState({
+    workspaceRevision: 1,
+    minMax: {
+      skus: [
+        { code: 'SKU1', article: 'A', name: 'Товар 1', referencePrice: 100, reportedTotalStock: 0 },
+        { code: 'SKU2', article: 'B', name: 'Товар 2', referencePrice: 100, reportedTotalStock: 0 },
+      ],
+      branches: ['Ленина'],
+      branchStocks: [
+        { skuCode: 'SKU1', branch: 'Ленина', stock: 0, min: 1, max: 5 },
+        { skuCode: 'SKU2', branch: 'ЛЕНИНА', stock: 0, min: 1, max: 10 },
+      ],
+    },
+    edits: [{ branch: 'ЛЕНИНА', skuCode: 'SKU2', qty: 12 }],
+    exportedOrderIds: [`Ленина\0${supplier}`, `ЛЕНИНА\0${supplier}`],
+    supplierAssignments: ['SKU1', 'SKU2'].map(skuCode => ({ skuCode, primary: supplier, additional: [] })),
+  });
+  const workspace = workspaceFromState(state);
+  doc.seed(await seedPayload('work', { workspace, files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const first = new OrdersDocument(doc.api);
+
+  let saved = (await first.loadSession()).workspace!;
+  expect(derive(stateFromWorkspace(saved)).projection.orders.map(({ branch, totalAmount }) =>
+    [branch, totalAmount])).toEqual([['Ленина', 1700]]);
+  const alias = { kind: 'order', branch: 'ЛЕНИНА', skuCode: 'SKU2' } as const;
+  const aliasEdit = await beginQuantityEdit(doc.api, alias, () => {});
+  await aliasEdit.save(quantityPayload(alias, legacyCellPhase, { qty: 13, orderId: `ЛЕНИНА\0${supplier}` }));
+  const edit = await first.beginQuantity({ kind: 'order', branch: 'Ленина', skuCode: 'SKU2' }, () => {});
+  expect(edit.value).toBe(13);
+  await edit.save(10);
+
+  // AppBox copies preserve record contents but can assign new revisions in another order.
+  const copied = memoryDocument('copied-legacy-min-max', true);
+  copied.state.linked = false;
+  const records = [...doc.collectionRows('work').values()].map(({ id: recordId, values }) =>
+    ({ collection: 'work' as const, recordId, values }));
+  copied.seed(records.filter(({ recordId }) => recordId !== aliasEdit.record.id));
+  copied.seed(records.filter(({ recordId }) => recordId === aliasEdit.record.id));
+  const reopened = new OrdersDocument(copied.api);
+  saved = (await reopened.loadSession()).workspace!;
+  expect(saved.revision).toBe(workspace.revision);
+  expect(derive(stateFromWorkspace(saved)).projection.orders.map(({ branch, totalAmount, lines }) =>
+    [branch, totalAmount, lines.map(({ skuCode, orderQty }) => [skuCode, orderQty])]))
+    .toEqual([['Ленина', 1500, [['SKU1', 5], ['SKU2', 10]]]]);
+  expect(selectArchivedInvoiceOrders(stateFromWorkspace(saved), null).map(({ branch, archivedBasis, totalQty }) =>
+    [branch, archivedBasis, totalQty])).toEqual([['Ленина', 'session', 5], ['ЛЕНИНА', 'session', 12]]);
+});
+
 test('quantity leases keep drafts separate and preserve independent confirmed values when the snapshot advances', async () => {
   const doc = memoryDocument('shared-doc', true);
   doc.state.linked = false;
@@ -895,6 +951,153 @@ test('a bulk supplier assignment preserves an open individual edit on a differen
   } finally {
     await edit.cancel();
   }
+});
+
+test.each(['before', 'after'] as const)('a confirmed supplier edit survives when it reaches AppBox %s the disjoint bulk header update', async (timing) => {
+  const doc = memoryDocument('shared-catalog', true);
+  doc.state.linked = false;
+  doc.seed(await seedPayload('catalog', catalog));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  const [, beforeBulk] = await Promise.all([a.loadSession(), b.loadSession()]);
+  const edit = await a.beginCatalogAssignment('001', () => {});
+  let release!: () => void;
+  let staged!: () => void;
+  const ready = new Promise<void>(resolve => { staged = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase !== 'before' || input.kind !== 'update' || input.collection !== 'catalog') return;
+    if (input.recordId !== payloadHeaderId) {
+      staged();
+      await gate;
+    } else if (timing === 'before') {
+      release();
+      await saving;
+    }
+  };
+  const saving = edit.save({ kind: 'set-primary', skuCodes: ['001'], supplier: 'Поставщик А' });
+  const expected = [
+    { skuCode: '001', primary: 'Поставщик А', additional: [] },
+    { skuCode: '002', primary: 'Поставщик Б', additional: [] },
+  ];
+  try {
+    await ready;
+    // The SKU lease remains valid, and the client has yet to receive the header lease loss notification.
+    doc.expire('catalog', payloadHeaderId);
+    const saved = await b.changeCatalog({ kind: 'assign', command: { kind: 'set-primary', skuCodes: ['002'], supplier: 'Поставщик Б' } }, beforeBulk);
+    if (timing === 'before') expect(saved.catalog.assignments.slice().sort((a, b) => a.skuCode.localeCompare(b.skuCode))).toEqual(expected);
+  } finally {
+    release();
+    await saving;
+    await edit.cancel();
+  }
+  const reloaded = await new OrdersDocument(doc.api).loadSession();
+  expect(reloaded.catalog?.assignments.slice().sort((a, b) => a.skuCode.localeCompare(b.skuCode))).toEqual(expected);
+});
+
+test('a native catalog remains editable when concurrent assignments exceed the portable JSON limit', async () => {
+  const doc = memoryDocument('shared-catalog', true);
+  doc.state.linked = false;
+  const filler = { code: '003', article: null, name: '' };
+  const padded = { ...catalog, products: [...catalog.products, filler] };
+  const startingBytes = new TextEncoder().encode(JSON.stringify(padded)).byteLength;
+  filler.name = 'x'.repeat(APPBOX_JSON_LIMIT - startingBytes - 90);
+  const assigned = [
+    { skuCode: '001', primary: 'Поставщик А', additional: [] },
+    { skuCode: '002', primary: 'Поставщик Б', additional: [] },
+  ];
+  for (const assignment of assigned)
+    expect(() => parseSharedCatalog({ ...padded, assignments: [assignment] })).not.toThrow();
+  expect(() => parseSharedCatalog({ ...padded, assignments: assigned })).toThrow('Справочник больше 2 МиБ');
+
+  doc.seed(await seedPayload('catalog', padded));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  const [, beforeBulk] = await Promise.all([a.loadSession(), b.loadSession()]);
+  const edit = await a.beginCatalogAssignment('001', () => {});
+  let release!: () => void;
+  let staged!: () => void;
+  const ready = new Promise<void>(resolve => { staged = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update' && input.collection === 'catalog' && input.recordId !== payloadHeaderId) {
+      staged();
+      await gate;
+    }
+  };
+  const saving = edit.save({ kind: 'set-primary', skuCodes: ['001'], supplier: 'Поставщик А' });
+  try {
+    await ready;
+    doc.expire('catalog', payloadHeaderId);
+    await b.changeCatalog({ kind: 'assign', command: { kind: 'set-primary', skuCodes: ['002'], supplier: 'Поставщик Б' } }, beforeBulk);
+  } finally {
+    release();
+    await saving;
+    await edit.cancel();
+  }
+
+  const reloaded = new OrdersDocument(doc.api);
+  const current = await reloaded.loadSession();
+  expect(current.catalog?.assignments.slice().sort((a, b) => a.skuCode.localeCompare(b.skuCode))).toEqual(assigned);
+  const next = await reloaded.beginCatalogAssignment('002', () => {});
+  await next.save({ kind: 'add-additional', skuCode: '002', supplier: 'Поставщик А' });
+  const afterEdit = await reloaded.loadSession();
+  expect(afterEdit.catalog?.assignments.find(({ skuCode }) => skuCode === '002')?.additional).toEqual(['Поставщик А']);
+  const saved = await reloaded.changeCatalog({ kind: 'add-supplier', name: 'Поставщик В' }, afterEdit);
+  expect(saved.catalog.suppliers).toContain('Поставщик В');
+});
+
+test('a native catalog copy preserves a late supplier edit and ignores a superseded record', async () => {
+  const doc = memoryDocument('shared-catalog', true);
+  doc.state.linked = false;
+  doc.seed(await seedPayload('catalog', {
+    ...catalog, products: [...catalog.products, { code: '003', name: 'Третий товар', article: null }],
+  }));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  await Promise.all([a.loadSession(), b.loadSession()]);
+  const prior = await a.beginCatalogAssignment('002', () => {});
+  await prior.save({ kind: 'set-primary', skuCodes: ['002'], supplier: 'Поставщик А' });
+  const beforeBulk = await b.loadSession();
+  const edit = await a.beginCatalogAssignment('001', () => {});
+  let release!: () => void;
+  let staged!: () => void;
+  const ready = new Promise<void>(resolve => { staged = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase !== 'before' || input.collection !== 'catalog') return;
+    if (input.kind === 'delete' && doc.collectionRows('catalog').get(input.recordId)?.values.payload.includes('"skuCode":"002"'))
+      throw problem(403, 'FORBIDDEN');
+    if (input.kind === 'update' && input.recordId !== payloadHeaderId) {
+      staged();
+      await gate;
+    }
+  };
+  const saving = edit.save({ kind: 'set-primary', skuCodes: ['001'], supplier: 'Поставщик А' });
+  try {
+    await ready;
+    doc.expire('catalog', payloadHeaderId);
+    await b.changeCatalog({ kind: 'assign', command: { kind: 'set-primary', skuCodes: ['002'], supplier: null } }, beforeBulk);
+    await b.changeCatalog({ kind: 'assign', command: { kind: 'set-primary', skuCodes: ['003'], supplier: 'Поставщик Б' } }, await b.loadSession());
+  } finally {
+    release();
+    await saving;
+    await edit.cancel();
+  }
+
+  // AppBox exports record IDs and payloads, then assigns fresh field revisions on import.
+  const copy = memoryDocument('copied-catalog', true);
+  copy.state.linked = false;
+  copy.seed(Array.from(doc.collectionRows('catalog').values(), ({ id, values }) => ({ collection: 'catalog', recordId: id, values })));
+  const copied = new OrdersDocument(copy.api);
+  expect((await copied.loadSession()).catalog?.assignments.slice().sort((a, b) => a.skuCode.localeCompare(b.skuCode))).toEqual([
+    { skuCode: '001', primary: 'Поставщик А', additional: [] },
+    { skuCode: '003', primary: 'Поставщик Б', additional: [] },
+  ]);
+
+  const reopened = await copied.beginCatalogAssignment('002', () => {});
+  await reopened.save({ kind: 'set-primary', skuCodes: ['002'], supplier: 'Поставщик А' });
+  expect((await copied.loadSession()).catalog?.assignments.find(({ skuCode }) => skuCode === '002')?.primary).toBe('Поставщик А');
 });
 
 test('an individual supplier edit cannot open on a SKU while its bulk assignment publishes', async () => {
@@ -1259,4 +1462,28 @@ test('keeps the latest local slider value when the first change is still saving'
   }
   expect(await saves).toEqual([{ status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }]);
   expect((await editor.load()).workspace?.data.rebalance.config.receiverPct).toBe(65);
+});
+
+test('grants the receiver target exclusively before input and saves only the current field', async () => {
+  const doc = memoryDocument('shared-receiver-target', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const first = new OrdersDocument(doc.api);
+  const second = new OrdersDocument(doc.api);
+  await Promise.all([first.loadSession(), second.loadSession()]);
+  const address: QuantityAddress = { kind: 'transfer-condition', field: 'receiverPct' };
+  const edit = await first.beginQuantity(address, () => {});
+  expect(edit.value).toBe(100);
+  await expect(second.beginQuantity(address, () => {})).rejects.toMatchObject({ code: 'FIELD_BUSY' });
+  await second.changeTransferCondition({ field: 'recipientTrigger', value: 'BELOW_MAX' });
+  expect((await second.load()).workspace?.data.rebalance.config.receiverPct).toBe(100);
+  await edit.save(75);
+  const fresh = await second.beginQuantity(address, () => {});
+  expect(fresh.value).toBe(75);
+  await fresh.cancel();
+  expect((await second.load()).workspace?.data.rebalance.config).toMatchObject({
+    recipientTrigger: 'BELOW_MAX', receiverPct: 75,
+  });
 });
