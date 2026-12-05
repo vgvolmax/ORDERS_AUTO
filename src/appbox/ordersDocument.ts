@@ -463,6 +463,18 @@ export class OrdersDocument {
     return (await this.invoiceSnapshot(this.api)).records;
   }
 
+  async inspectInvoiceHistoryForExport() {
+    const { document, records } = await this.invoiceSnapshot(this.api);
+    return {
+      records,
+      isCurrent: async () => {
+        // The document revision covers both the work and invoice collections.
+        const head = await this.api.read({ collection: 'invoices', limit: 1 });
+        return head.document.id === document.id && head.document.revision === document.revision;
+      },
+    };
+  }
+
   async listSessions(signal?: AbortSignal): Promise<WorkingSession[] | null> {
     const { listSessions, openSession } = this.api;
     if (!listSessions || !openSession) return null;
