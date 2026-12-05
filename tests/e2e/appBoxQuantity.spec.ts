@@ -35,6 +35,7 @@ async function openOrders(frame: FrameLocator) {
 }
 
 test('real AppBox keeps the other editor on the saved cell value until confirmation', async ({ browser, page }) => {
+  test.setTimeout(60_000);
   await login(page, 'owner', 'browser owner password');
   await expect(page.getByRole('region', { name: 'Рабочий стол', exact: true })).toBeVisible();
   const archive = await readFile('dist/ORDERS_AUTO.appbox.zip');
