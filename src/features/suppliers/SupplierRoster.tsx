@@ -7,6 +7,7 @@ import { moneySum } from '../../domain/money';
 import { supplierKey } from '../../domain/supplierPool';
 import type { SupplierAssignment } from '../../domain/supplierAssignments';
 import type { Order } from '../../domain/types';
+import { activeTransferPosting, ordersNeedRecalculation } from '../../domain/transferPosting';
 import type { CatalogProduct } from '../../domain/supplierCatalog';
 import { money } from '../../format/numbers';
 import { AddSupplierButton } from './AddSupplierButton';
@@ -27,7 +28,7 @@ export function SupplierRoster({
   onShowProducts: (supplier: string, role: SupplierRole) => void;
   catalogMode?: boolean;
 }) {
-  const { state, set, commit } = useStore();
+  const { state, set, commit, shared } = useStore();
   const [query, setQuery] = usePreference('suppliers:query', '');
   const [amountFrom, setAmountFrom] = usePreference('suppliers:amountFrom', '');
   const [showBelowThreshold, setShowBelowThreshold] = usePreference('suppliers:belowThreshold', false);
@@ -71,6 +72,8 @@ export function SupplierRoster({
     <section aria-label="По поставщикам">
       {!catalogMode && <ThresholdControls
         settings={state.settings}
+        disabled={shared?.editable === false || shared?.sessionEditable === false ||
+          ordersNeedRecalculation(state.rebalance) || Boolean(activeTransferPosting(state.rebalance))}
         onChange={async (settings) => {
           if (commit) await commit({ settings });
           else set({ settings });

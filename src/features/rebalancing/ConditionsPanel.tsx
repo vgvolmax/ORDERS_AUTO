@@ -92,6 +92,7 @@ export function ConditionsPanel({
             <label>
               Порог, ₽ {filter.enabled ? '' : '· не применяется'}
               <QuantityInput
+                quantityAddress={{ kind: 'transfer-minimum' }}
                 aria-label="Порог суммы SKU"
                 value={filter.threshold}
                 onCommit={(threshold) =>

@@ -7,6 +7,25 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 const stack: HTMLElement[] = [];
+const originalInert = new Map<HTMLElement, boolean>();
+let originalOverflow = '';
+let firstTrigger: HTMLElement | null = null;
+
+function updateModalLayers() {
+  const top = stack.at(-1);
+  if (!top) {
+    for (const [root, inert] of originalInert) root.inert = inert;
+    originalInert.clear();
+    document.body.style.overflow = originalOverflow;
+    return;
+  }
+  document.body.style.overflow = 'hidden';
+  for (const root of document.body.children) {
+    if (!(root instanceof HTMLElement) || root.matches('[data-ui-toast]')) continue;
+    if (!originalInert.has(root)) originalInert.set(root, root.inert);
+    root.inert = Boolean(originalInert.get(root) || !root.contains(top));
+  }
+}
 export function useModalLayer(
   ref: RefObject<HTMLElement | null>,
   onClose: () => void,
@@ -17,16 +36,12 @@ export function useModalLayer(
     const surface = ref.current;
     if (!surface) return;
     const trigger = document.activeElement as HTMLElement | null;
+    if (!stack.length) {
+      firstTrigger = trigger;
+      originalOverflow = document.body.style.overflow;
+    }
     stack.push(surface);
-    const roots = [...document.body.children].filter(
-      (el) => !el.contains(surface) && !el.matches('[data-ui-toast]'),
-    ) as HTMLElement[];
-    const previous = roots.map((el) => el.inert);
-    roots.forEach((el) => {
-      el.inert = true;
-    });
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    updateModalLayers();
     const focusable = () =>
       [
         ...surface.querySelectorAll<HTMLElement>(
@@ -69,12 +84,16 @@ export function useModalLayer(
     document.addEventListener('keydown', key, true);
     return () => {
       document.removeEventListener('keydown', key, true);
+      const wasTop = stack.at(-1) === surface;
       stack.splice(stack.indexOf(surface), 1);
-      roots.forEach((el, i) => {
-        el.inert = previous[i]!;
-      });
-      document.body.style.overflow = overflow;
-      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      updateModalLayers();
+      const top = stack.at(-1);
+      if (!top) {
+        if (firstTrigger?.isConnected) firstTrigger.focus({ preventScroll: true });
+        firstTrigger = null;
+      } else if (wasTop) {
+        (trigger?.isConnected && top.contains(trigger) ? trigger : top).focus({ preventScroll: true });
+      }
     };
   }, [ref]);
 }
