@@ -20,7 +20,8 @@ if (workingDocument?.schemaVersion !== 1 || workingDocument.sdkVersion !== 1 ||
       const payload = workingDocument.collections?.[collection]?.fields?.payload;
       return payload?.schema?.type !== 'string' || payload.required !== true;
     }) || manifest.workingDocumentScope !== 'workspace' ||
-    manifest.workingDocumentBaseEditing !== 'assigned' || manifest.workingDocumentInputs) {
+    manifest.workingDocumentBaseEditing !== 'assigned' || manifest.workingDocumentInputs ||
+    manifest.workingDocumentEditing !== 'field-leases-v1') {
   throw new Error('The Orders Auto package needs a workspace base with assigned catalog editors');
 }
 if (entries.some((file) => file.dir || /\.svg$/i.test(file.name))) {

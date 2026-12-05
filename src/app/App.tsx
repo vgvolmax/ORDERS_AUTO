@@ -1,5 +1,5 @@
 import { activeTransferPosting, assertTransferPostingAvailable, postingStatusMessage } from '../domain/transferPosting';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DemandPage } from '../features/demand/DemandPage';
 import { AppBoxWorkspaceHistoryPage } from '../features/workspaces/AppBoxWorkspaceHistoryPage';
 import { WorkspaceHistoryPage } from '../features/workspaces/WorkspaceHistoryPage';
@@ -15,15 +15,20 @@ import { loadActiveWorkspace, loadWorkspaceFile, saveWorkspace, saveWorkspaceVie
 import { loadOrCreateSupplierCatalog, recoverSupplierCatalog } from '../persistence/supplierCatalog';
 import { loadOrderExportRecovery, saveOrderExportRecovery, type OrderExportRecord } from '../persistence/orderExportRecovery';
 import { attachSupplierCatalog } from './catalogSession';
+import { useBeforeUnloadWarning } from './useBeforeUnloadWarning';
 import { usePageScroll } from './usePageScroll';
 import { AppToast } from '../components/AppToast';
 import { Dialog } from '../components/Dialog';
 import { Button } from '../components/ui';
 import { ordersDocument, type OrdersDocument } from '../appbox/ordersDocument';
+import { createQuantityEditor } from '../appbox/quantityEditor';
 import { connectHostAutosave } from '../appbox/autosaveLifecycle';
 import { save } from '../export/download';
 import { WorkspaceConflictError } from '../domain/workspace';
 import { WorkspaceMasthead, WorkspaceSidebar } from './WorkspaceChrome';
+
+const noQuantityDraft = () => false;
+const noQuantitySubscription = () => () => {};
 
 type RemoteSession = Awaited<ReturnType<OrdersDocument['loadSession']>>;
 
@@ -42,6 +47,18 @@ export function App() {
   const pendingWrites = useRef(0);
   const [retry, setRetry] = useState(0);
   const shared = ordersDocument();
+  const refreshShared = useRef<() => Promise<void>>(async () => {});
+  const [, updateBusyCells] = useState(0);
+  const quantityEditor = useMemo(() => shared && createQuantityEditor(async (address, onLost) => {
+    const edit = await shared.beginQuantity(address, onLost);
+    return { ...edit, async save(qty) {
+      const saved = await edit.save(qty);
+      await refreshShared.current();
+      return saved;
+    } };
+  }, shared.saves.setDraft), [shared]);
+  useBeforeUnloadWarning(useSyncExternalStore(quantityEditor?.subscribe ?? noQuantitySubscription,
+    quantityEditor?.hasDirty ?? noQuantityDraft));
   const [checkingSave, setCheckingSave] = useState(false);
   const [checkNeeded, setCheckNeeded] = useState(false);
   useEffect(() => {
@@ -259,11 +276,11 @@ export function App() {
     let checking = false;
     let sourceCheckAt = 0;
     const busy = () => !current || owner !== session.current || pendingWrites.current !== 0;
-    const check = async () => {
+    const check = async (forceSource = false) => {
       if (checking || busy()) return;
       checking = true;
       try {
-        const checkSource = Date.now() - sourceCheckAt >= 8000;
+        const checkSource = forceSource || Date.now() - sourceCheckAt >= 8000;
         if (checkSource) sourceCheckAt = Date.now();
         const changed = await shared.hasUpdate(checkSource);
         if (busy()) return;
@@ -296,12 +313,16 @@ export function App() {
         checking = false;
       }
     };
+    refreshShared.current = () => check(true);
+    const watcher = shared.watchQuantities(() => updateBusyCells(value => value + 1), () => void check(true));
     const timer = window.setInterval(() => void check(), 2500);
-    window.addEventListener('focus', check);
+    const focused = () => void check(true);
+    window.addEventListener('focus', focused);
     return () => {
       current = false;
+      watcher?.stop();
       window.clearInterval(timer);
-      window.removeEventListener('focus', check);
+      window.removeEventListener('focus', focused);
     };
   }, [shared, Boolean(sharedSession), initializing]);
 
@@ -421,6 +442,15 @@ export function App() {
     workspaceCatalog: sharedSession.workspaceCatalog,
     sourceUnavailable: sharedSession.sourceUnavailable,
     setDraft: shared.saves.setDraft,
+    ...(quantityEditor && { quantityEditor, quantityBusy: shared.quantityBusy }),
+    ...(shared.canEditAssignments() && { async beginAssignment(skuCode: string, onLost: (error: Error) => void) {
+      assertTransferPostingAvailable(session.current?.getState().rebalance ?? state.rebalance);
+      const edit = await shared.beginCatalogAssignment(skuCode, onLost);
+      return { ...edit, async save(command: Parameters<typeof edit.save>[0]) {
+        await edit.save(command);
+        await refreshShared.current();
+      } };
+    } }),
     async changeCatalog(
       change: Parameters<OrdersDocument['changeCatalog']>[0],
       toast: string,

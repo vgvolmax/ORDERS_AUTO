@@ -1,3 +1,6 @@
+import type { QuantityAddress } from '../appbox/editableCells';
+import type { AssignmentEdit } from '../appbox/editableCatalog';
+import type { QuantityEditor } from '../appbox/quantityEditor';
 import { createContext, useContext } from 'react';
 import type { CatalogBase, CatalogChange } from '../domain/catalogChange';
 import type { SupplierCatalog } from '../domain/supplierCatalog';
@@ -11,6 +14,7 @@ export interface AppState extends WorkspaceData {
   catalog: SupplierCatalog | null;
   workspaceId: string;
   workspaceRevision: number;
+  appBoxQuantityRevision?: number;
   snapshotId: string;
   workspaceCreatedAt: string;
   importEpoch: number;
@@ -43,6 +47,9 @@ export interface Store {
     workspaceCatalog?: boolean;
     sourceUnavailable: boolean;
     setDraft: (key: string, discard?: () => void) => void;
+    quantityBusy?: (address: QuantityAddress) => boolean;
+    quantityEditor?: QuantityEditor;
+    beginAssignment?: (skuCode: string, onLost: (error: Error) => void) => Promise<AssignmentEdit>;
     changeCatalog: (change: CatalogChange, toast: string, base?: CatalogBase) => Promise<void>;
     openReport?: (patch: Partial<AppState>) => Promise<void>;
   };

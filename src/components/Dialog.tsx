@@ -37,6 +37,7 @@ export function useModalLayer(
     const key = (e: KeyboardEvent) => {
       if (stack.at(-1) !== surface) return;
       if (e.key === 'Escape') {
+        if (e.target instanceof Element && e.target.closest('[data-inline-escape]')) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         close.current();

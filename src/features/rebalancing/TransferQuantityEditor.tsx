@@ -1,4 +1,6 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useId, useLayoutEffect, useRef, useState } from 'react';
+import { StoreContext } from '../../app/appStore';
+import { AppBoxQuantityInput } from '../../components/AppBoxQuantityInput';
 import { BrandIcon } from '../../components/BrandIcon';
 import { Button } from '../../components/ui';
 import type { TransferQuantityDetails } from '../../domain/rebalancing/manualTransferQuantity';
@@ -27,6 +29,7 @@ export function TransferQuantityEditor({
   onDraft: (value: string | undefined) => void;
   onSave: (sourceLineId: string, qty: number) => Promise<void>;
 }) {
+  const store = useContext(StoreContext);
   const feedbackId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const savingRef = useRef(false);
@@ -79,6 +82,29 @@ export function TransferQuantityEditor({
       restoreFocus.current = true;
       setSaving(false);
     }
+  }
+
+  const editor = store?.shared?.quantityEditor;
+  const runId = store?.state.rebalance.proposal?.runId;
+  if (editor && runId && !readOnly) {
+    const address = { kind: 'transfer' as const, runId, sourceLineId: line.sourceLineId };
+    return <div className="transfer-quantity">
+      <AppBoxQuantityInput address={address} editor={editor} busy={store?.shared?.quantityBusy?.(address) ?? false}
+        disabled={disabled} value={line.qty} min={1} step={1} aria-label={`Количество ${line.skuCode}`}
+        aria-describedby={warnings.length ? feedbackId : undefined} onDraftChange={onDraft}
+        validate={(text) => {
+          const qty = Number(text);
+          if (!Number.isSafeInteger(qty) || qty < 1) return 'Введите целое количество больше нуля.';
+          const limits = quantityDetails?.(line.sourceLineId, qty);
+          if (limits === null) return 'Количество недоступно для правки.';
+          if (limits && qty > limits.maxQty) return `Максимум для этого направления: ${fmtQty(limits.maxQty)} ${unit}.`;
+        }} />
+      <small>Ед. изм.: {unit}</small>
+      {manual && <small className="transfer-manual-qty">Вручную · расчёт {fmtQty(originalQty)}</small>}
+      {warnings.length > 0 && <ul id={feedbackId} className="warning-text">
+        {warnings.map(warning => <li key={warning}>{warning}</li>)}
+      </ul>}
+    </div>;
   }
 
   return (

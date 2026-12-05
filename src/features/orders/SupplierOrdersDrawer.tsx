@@ -9,6 +9,7 @@ import type {
 } from 'react';
 import type { WorkflowOrder } from '../../app/selectors';
 import { QuantitySummary } from '../../components/QuantitySummary';
+import { useCloseQuantityEditor } from '../../components/useCloseQuantityEditor';
 import { QuantityInput } from '../../components/QuantityInput';
 import { Alert, Button } from '../../components/ui';
 import type { OrderLine, ValidationIssue } from '../../domain/types';
@@ -113,7 +114,9 @@ export function SupplierOrdersDrawer({
     observer.observe(surface);
     return () => observer.disconnect();
   }, []);
-  useModalLayer(modalRef, onClose);
+  const closeEditor = useCloseQuantityEditor(() => orders.flatMap(order =>
+    order.lines.map(({ branch, skuCode }) => ({ kind: 'order', branch, skuCode }))), onClose);
+  useModalLayer(modalRef, closeEditor.close);
   const [blockerOrderId, setBlockerOrderId] = useState<string | null>(null);
   const blockerOrder = orders.find(order => order.id === blockerOrderId);
   const model = useMemo(
@@ -250,7 +253,9 @@ export function SupplierOrdersDrawer({
   });
 
   return createPortal(
-    <div className="drawer-back" role="presentation">
+    <div className="drawer-back" role="presentation" onMouseDown={event => {
+      if (event.currentTarget === event.target) closeEditor.close();
+    }}>
       <section
         ref={modalRef}
         tabIndex={-1}
@@ -278,7 +283,7 @@ export function SupplierOrdersDrawer({
               </span>
             </div>
           </div>
-          <button className="close" aria-label="Закрыть" onClick={onClose}>
+          <button className="close" aria-label="Закрыть" onClick={closeEditor.close}>
             ×
           </button>
         </div>
@@ -507,6 +512,7 @@ export function SupplierOrdersDrawer({
                                   : 'matrix-qty-input'
                               }
                               aria-label={`Количество ${row.skuCode} ${branch}`}
+                              quantityAddress={{ kind: 'order', skuCode: row.skuCode, branch }}
                               value={cell.line.orderQty}
                               disabled={cell.line.excluded || Boolean(quantityRestriction)}
                               onCommit={(qty) =>
@@ -548,6 +554,7 @@ export function SupplierOrdersDrawer({
           </table>
         </div>
       </section>
+      {closeEditor.confirmation}
       {blockerOrder && (
         <Dialog
           title={`Почему заказ заблокирован — ${blockerOrder.branch}`}

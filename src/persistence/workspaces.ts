@@ -130,7 +130,9 @@ export async function readActiveWorkspaceRevision(): Promise<ActiveWorkspace | n
   if (shared) {
     await shared.checkCatalog();
     const { workspace } = await shared.load();
-    return workspace ? { workspaceId: workspace.workspaceId, revision: workspace.revision } : null;
+    return workspace ? { workspaceId: workspace.workspaceId, revision: workspace.revision,
+      ...(workspace.appBoxQuantityRevision ? { appBoxQuantityRevision: workspace.appBoxQuantityRevision } : {}),
+    } : null;
   }
   return (await (await db()).get('workspaceMeta', 'main')) ?? null;
 }

@@ -1,4 +1,4 @@
-// Working Document field mutations use a revision check. A small header publishes a complete
+// Working Document field mutations require a server-issued editing lease. A small header publishes a complete
 // immutable generation in one mutation, even when the value spans many AppBox records.
 import { blockBytes, rawLength, workspacePieces, type Block } from './workspaceBlocks';
 
@@ -42,7 +42,7 @@ type RecordCommand = {
 
 type Command = RecordCommand & (
   | { kind: 'insert'; values: { payload: string } }
-  | { kind: 'update'; generation: string; fields: Array<{ field: 'payload'; value: string; baseRevision: number }> }
+  | { kind: 'update'; generation: string; fields: Array<{ field: 'payload'; value: string; baseRevision: number; leaseToken: string }> }
   | { kind: 'delete'; generation: string; baseRevision: number }
 );
 
@@ -53,6 +53,24 @@ type DocumentPageQuery = {
   revision?: number;
 };
 type DocumentPage = { document: DocSummary; records: WorkingRecord[]; next: string | null };
+export type FieldAddress = { collection: Collection; recordId: string; field: 'payload' };
+export type FieldLeaseAddress = FieldAddress & { generation: string };
+export type Receipt = { revision: number; replayed?: boolean };
+export interface FieldLease {
+  record: WorkingRecord;
+  pending: boolean;
+  save(value: string): Promise<Receipt>;
+  retrySave(): Promise<Receipt>;
+  cancel(): Promise<unknown>;
+  finish(): void;
+}
+export interface DocumentChanges {
+  revision: number;
+  role: DocSummary['role'];
+  resync: boolean;
+  busyFields: FieldAddress[];
+  changes: { collection?: Collection; recordId?: string; kind: string; revision: number }[];
+}
 
 export interface WorkingSession {
   id: string;
@@ -62,7 +80,21 @@ export interface WorkingSession {
 
 export interface WorkingDocumentStore {
   read(query: DocumentPageQuery): Promise<DocumentPage>;
-  command(input: Command): Promise<{ revision: number; replayed?: boolean }>;
+  command(input: Command): Promise<Receipt>;
+  beginEdit?(address: FieldLeaseAddress, onLost?: (error: Error) => void): Promise<FieldLease>;
+  changes?(after: number): Promise<DocumentChanges>;
+  watchChanges?(options: {
+    revision: () => number;
+    onChange: (changes: DocumentChanges) => void;
+    onError?: (error: Error) => void;
+  }): { stop(): void; refresh(): Promise<void> };
+}
+
+export async function beginPayloadEdit(
+  store: WorkingDocumentStore, collection: Collection, row: WorkingRecord, onLost?: (error: Error) => void,
+): Promise<FieldLease> {
+  if (!store.beginEdit) throw new Error('Для редактирования общей базы обновите AppBox.');
+  return store.beginEdit({ collection, recordId: row.id, generation: row.generation, field: 'payload' }, onLost);
 }
 
 export interface WorkingDocumentBridge extends WorkingDocumentStore {
@@ -87,6 +119,33 @@ export interface WorkingDocumentBridge extends WorkingDocumentStore {
   }): Promise<{ document: DocSummary; replayed: boolean }>;
 }
 
+const addressedRecordPrefix = '00000000-0001-8';
+const firstAddressedCursor = '00000000-0001-7fff-bfff-ffffffffffff';
+export const isAddressedRecord = (id: string) => id.startsWith(addressedRecordPrefix);
+
+export async function beginAddressedEdit(store: WorkingDocumentStore, collection: Collection, key: string,
+  marker: string, matches: (row: WorkingRecord) => boolean, onLost?: (error: Error) => void,
+): Promise<FieldLease> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
+  const hex = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+  const id = `${addressedRecordPrefix}${hex.slice(0, 3)}-${(8 + (hash[1]! & 3)).toString(16)}${hex.slice(3, 6)}-${hex.slice(6, 17)}1`;
+  async function find() {
+    const page = await store.read({ collection, limit: 1, after: precedingCursor(id)! });
+    return page.records.find(row => row.id === id);
+  }
+  let row = await find();
+  if (!row) {
+    try {
+      await store.command({ kind: 'insert', collection, commandId: crypto.randomUUID(), recordId: id, values: { payload: marker } });
+    } catch (error) {
+      row = await find();
+      if (!row) throw error;
+    }
+    row ??= await find();
+  }
+  if (!row || !matches(row)) throw new Error('AppBox не смог открыть поле для редактирования.');
+  return beginPayloadEdit(store, collection, row, onLost);
+}
 export const payloadHeaderId = '00000000-0000-4000-8000-000000000001';
 const format = 'orders-auto-gzip-blocks-1';
 
@@ -108,7 +167,7 @@ class UnknownWrite extends Error {
   }
 }
 
-function code(error: unknown): unknown {
+export function documentErrorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
 }
 
@@ -350,12 +409,12 @@ function generation(sections: Section[], staged: SeedRecord[]) {
   return { header, payload, staged, stagedBytes, headerBytes };
 }
 
-async function pinned<T>(read: () => Promise<T>): Promise<T> {
+export async function pinned<T>(read: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await read();
     } catch (error) {
-      if (code(error) !== 'DOCUMENT_CHANGED' || attempt === attempts) throw error;
+      if (documentErrorCode(error) !== 'DOCUMENT_CHANGED' || attempt === attempts) throw error;
     }
   }
 }
@@ -388,7 +447,7 @@ export async function readPayload<T>(
   return decodedSnapshot<T>(snapshot, fields);
 }
 
-function precedingCursor(id: string): string | null {
+export function precedingCursor(id: string): string | null {
   const end = Number.parseInt(id.slice(-12), 16);
   if (!end) return null;
   return id.slice(0, -12) + (end - 1).toString(16).padStart(12, '0');
@@ -396,15 +455,15 @@ function precedingCursor(id: string): string | null {
 
 /** Match the active generation at the server, then reuse its immutable chunks locally. */
 export async function readUpdatedPayload<T>(
-  api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, previous: PayloadSnapshot<T>,
+  api: Pick<WorkingDocumentBridge, 'read' | 'changes'>, collection: Collection, previous: PayloadSnapshot<T>,
 ): Promise<PayloadSnapshot<T>> {
-  const rows = await updatedRecords(api, collection, previous.records, previous.document.id);
+  const rows = await updatedRecords(api, collection, previous.records, previous.document.id, 8, api.changes ? previous.document.revision : undefined);
   return decodedSnapshot<T>(rows, undefined, previous);
 }
 
 async function updatedRecords(
   api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, records: WorkingRecord[],
-  documentId: string, maxMissing = 8,
+  documentId: string, maxMissing = 8, previousRevision?: number,
 ) {
   const updated = await pinned(async () => {
     const head = await api.read({ collection, limit: 1 });
@@ -422,7 +481,26 @@ async function updatedRecords(
     }));
     if (fetched.some((row) => !row)) return null;
     for (const row of fetched) if (row) blocks.set(row.id, row);
-    return { document: head.document, records: [first, ...ids.map((id) => blocks.get(id)!)] };
+    let addressedRows: WorkingRecord[] = [];
+    if (collection !== 'invoices' && previousRevision !== undefined) {
+      if (previousRevision === head.document.revision) addressedRows = records.filter(row => isAddressedRecord(row.id));
+      else {
+        let after: string | null = firstAddressedCursor;
+        const seen = new Set<string>();
+        let limit = records.some(row => isAddressedRecord(row.id)) ? 50 : 1;
+        while (after) {
+          demandProgress(seen, after);
+          const page = await api.read({ collection, after, limit, revision: head.document.revision });
+          for (const row of page.records) {
+            if (!isAddressedRecord(row.id)) break;
+            addressedRows.push(row);
+          }
+          after = page.records.every(row => isAddressedRecord(row.id)) ? page.next : null;
+          limit = 50;
+        }
+      }
+    }
+    return { document: head.document, records: [first, ...ids.map((id) => blocks.get(id)!), ...addressedRows] };
   });
   return updated ?? readRecords(api, collection);
 }
@@ -461,7 +539,7 @@ function chunkIds(header: Header): Set<string> {
   return new Set(header.sections.flatMap(([, ids]) => ids));
 }
 
-async function reclaim(api: WorkingDocumentStore, collection: Collection, obsolete: readonly WorkingRecord[]) {
+export async function reclaim(api: WorkingDocumentStore, collection: Collection, obsolete: readonly WorkingRecord[]) {
   for (let index = 0; index < obsolete.length; index += writeBatchSize) {
     // A cleanup failure cannot roll back a generation already known to be committed.
     await Promise.allSettled(obsolete.slice(index, index + writeBatchSize).map((record) => write(api, {
@@ -477,7 +555,9 @@ async function reclaimStaged(
   if (!staged.size) return;
   try {
     const { records } = await readRecords(api, collection);
-    await reclaim(api, collection, records.filter(({ id, values }) => staged.get(id) === values.payload));
+    const head = records.find(row => row.id === payloadHeaderId);
+    const live = head && chunkIds(parseHeader(head.values.payload));
+    await reclaim(api, collection, records.filter(({ id, values }) => !live?.has(id) && staged.get(id) === values.payload));
   } catch {
     // Unreferenced chunks are never loaded by a reader, including if cleanup is offline.
   }
@@ -649,48 +729,74 @@ async function publishGeneration(
       const failed = result.find((outcome) => outcome.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
     }
-    await beforePublish?.();
   } catch (error) {
     await reclaimStaged(api, collection, attempted);
     throw error;
   }
 
   const headerRecord = { commandId: crypto.randomUUID(), collection, recordId: payloadHeaderId };
-  const command: Command = priorHeader ? {
-    ...headerRecord, kind: 'update', generation: priorHeader.generation, fields: [
-      { field: 'payload', value: next.payload, baseRevision: priorHeader.fieldRevisions.payload ?? 0 },
-    ],
-  } : { ...headerRecord, kind: 'insert', values: { payload: next.payload } };
+  let edit: FieldLease | undefined;
+  const command: Command = { ...headerRecord, kind: 'insert', values: { payload: next.payload } };
+  const retryPublish = () => edit ? edit.retrySave() : api.command(command);
   let revision: number;
   try {
-    const result = await write(api, command, beforePublish);
-    revision = result.revision;
+    if (priorHeader) {
+      edit = await beginPayloadEdit(api, collection, priorHeader);
+      if (edit.record.fieldRevisions.payload !== priorHeader.fieldRevisions.payload)
+        throw Object.assign(new Error('Рабочий документ изменился перед сохранением.'), { code: 'FIELD_REVISION_CHANGED' });
+      await beforePublish?.();
+      try {
+        revision = (await edit.save(next.payload)).revision;
+      } catch (error) {
+        if (!edit.pending) throw error;
+        // Invoice publication is tied to a separate, expiring source reservation.
+        try {
+          if (collection === 'invoices') await beforePublish?.();
+          revision = (await retryPublish()).revision;
+        } catch (outcome) {
+          if (!edit.pending) throw outcome;
+          throw new UnknownWrite(outcome);
+        }
+      }
+    } else {
+      await beforePublish?.();
+      revision = (await write(api, command, beforePublish)).revision;
+    }
   } catch (error) {
     if (!(error instanceof UnknownWrite)) {
+      await edit?.cancel().catch(() => edit?.finish());
       await reclaimStaged(api, collection, attempted);
       throw error;
     }
     // A timeout may hide a successful header swap. Verify its exact contents before cleanup.
     const snapshot = await readRecords(api, collection).catch(() => null);
     const saved = snapshot?.records.find(({ id }) => id === payloadHeaderId);
-    if (saved?.values.payload === next.payload) revision = saved.fieldRevisions.payload ?? saved.revision;
+    if (saved?.values.payload === next.payload) {
+      edit?.finish();
+      revision = saved.fieldRevisions.payload ?? saved.revision;
+    }
     else {
-      if (!awaitReceipt) throw error;
+      if (!awaitReceipt) {
+        edit?.finish();
+        throw error;
+      }
       // A newer generation can hide a successfully committed earlier command in a read.
       // Ask AppBox for the receipt using the original immutable command.
       try {
         revision = await awaitReceipt(async () => {
-          await beforePublish?.();
+          if (collection === 'invoices') await beforePublish?.();
           try {
-            return (await api.command(command)).revision;
+            return (await retryPublish()).revision;
           } catch (reason) {
-            if (['FIELD_REVISION_CHANGED', 'RECORD_CHANGED', 'RECORD_EXISTS'].includes(String(code(reason))))
+            if (['FIELD_REVISION_CHANGED', 'RECORD_CHANGED', 'RECORD_EXISTS', 'LEASE_LOST', 'FIELD_BUSY'].includes(String(documentErrorCode(reason))))
               throw reason;
             return undefined;
           }
         });
       } catch (rejection) {
-        await reclaimStaged(api, collection, attempted);
+        await edit?.cancel().catch(() => edit?.finish());
+        // A rejected recovery can leave the original command in flight. Its
+        // blocks must remain readable if that command has published the header.
         throw rejection;
       }
     }

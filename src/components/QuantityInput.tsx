@@ -1,15 +1,36 @@
 import {
+  useContext,
   useEffect,
   useId,
   useRef,
   useState,
   type InputHTMLAttributes,
 } from 'react';
+import { StoreContext } from '../app/appStore';
+import type { QuantityAddress } from '../appbox/editableCells';
+import { AppBoxQuantityInput } from './AppBoxQuantityInput';
 import { WorkspaceConflictError } from '../domain/workspace';
 import { useAppBoxDraft } from '../app/useAppBoxDraft';
 
-/** Local typing draft; committed quantities still belong to the workspace queue. */
-export function QuantityInput({
+type QuantityInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'> & {
+  value: number;
+  onCommit: (qty: number) => void | Promise<void>;
+  saveErrorMessage?: string;
+  invalidValueMessage?: string;
+};
+
+export function QuantityInput({ quantityAddress, ...props }: QuantityInputProps & { quantityAddress?: QuantityAddress }) {
+  const shared = useContext(StoreContext)?.shared;
+  if (quantityAddress && shared?.quantityEditor) {
+    const { onCommit: _commit, saveErrorMessage: _saveError, invalidValueMessage, value, ...input } = props;
+    return <AppBoxQuantityInput {...input} value={value} address={quantityAddress} editor={shared.quantityEditor}
+      busy={shared.quantityBusy?.(quantityAddress) ?? false}
+      validate={(text) => text === '' || !Number.isFinite(Number(text)) || Number(text) < 0 ? invalidValueMessage : undefined} />;
+  }
+  return <LocalQuantityInput {...props} />;
+}
+
+function LocalQuantityInput({
   value,
   onCommit,
   className = '',
@@ -17,15 +38,7 @@ export function QuantityInput({
   saveErrorMessage = 'Количество не сохранено. Повторите ввод.',
   invalidValueMessage = 'Введите неотрицательное количество.',
   ...props
-}: Omit<
-  InputHTMLAttributes<HTMLInputElement>,
-  'value' | 'onChange' | 'type'
-> & {
-  value: number;
-  onCommit: (qty: number) => void | Promise<void>;
-  saveErrorMessage?: string;
-  invalidValueMessage?: string;
-}) {
+}: QuantityInputProps) {
   const errorId = useId();
   const [draft, setDraft] = useState(String(value)),
     [error, setError] = useState(''),

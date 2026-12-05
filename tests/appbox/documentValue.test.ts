@@ -5,6 +5,8 @@ import {
   payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
   type Collection, type SeedRecord, type WorkingDocumentBridge,
 } from '../../src/appbox/documentValue';
+import type { QuantityAddress } from '../../src/appbox/editableCells';
+import { createSupplierCatalog } from '../../src/domain/supplierCatalog';
 import { OrdersDocument } from '../../src/appbox/ordersDocument';
 import { createInitialState } from '../../src/app/initialState';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
@@ -13,7 +15,7 @@ import { derive } from '../../src/app/selectors';
 import { stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import { createAutosaveLifecycle } from '../../src/appbox/autosaveLifecycle';
 import { historyOrderKey, type InvoiceHistoryRecord } from '../../src/domain/invoiceHistory';
-import { type SharedSupplierCatalog } from '../../src/domain/sharedSupplierCatalog';
+import { sharedCatalogFromLocal, type SharedSupplierCatalog } from '../../src/domain/sharedSupplierCatalog';
 
 type Command = Parameters<WorkingDocumentBridge['command']>[0];
 type RecordValue = Awaited<ReturnType<WorkingDocumentBridge['read']>>['records'][number];
@@ -22,11 +24,14 @@ function problem(status: number, code: string) {
   return Object.assign(new Error(code), { status, code });
 }
 
-function memoryDocument(id = 'doc') {
+function memoryDocument(id = 'doc', addressable = false) {
   const rows = new Map<Collection, Map<string, RecordValue>>();
+  const leases = new Map<string, string>();
+  const leaseKey = (collection: Collection, recordId: string) => JSON.stringify([collection, recordId]);
   const receipts = new Map<string, { revision: number }>();
   let revision = 0;
   const commands: Command[] = [];
+  const events: { kind: string; collection: Collection; recordId: string; revision: number }[] = [];
   const reads: Parameters<WorkingDocumentBridge['read']>[0][] = [];
   const state = {
     fail: undefined as ((input: Command, phase: 'before' | 'after') => void | Promise<void>) | undefined,
@@ -58,6 +63,13 @@ function memoryDocument(id = 'doc') {
       if (result.next) state.turnPage?.();
       return { document, records: result.items, next: result.next };
     },
+    ...(addressable && { async changes(after: number) {
+      return { revision, role: state.role, resync: false, changes: events.filter(event => event.revision > after),
+        busyFields: [...leases.keys()].map(key => {
+          const [collection, recordId] = JSON.parse(key) as [Collection, string];
+          return { collection, recordId, field: 'payload' as const };
+        }) };
+    } }),
     async command(input) {
       commands.push(input);
       const receipt = receipts.get(input.commandId);
@@ -76,23 +88,66 @@ function memoryDocument(id = 'doc') {
         if (!saved || saved.generation !== input.generation)
           throw problem(409, 'RECORD_CHANGED');
         if (input.kind === 'delete') {
+          if (leases.has(leaseKey(input.collection, input.recordId))) throw problem(409, 'FIELD_BUSY');
           if (saved.revision !== input.baseRevision) throw problem(409, 'RECORD_CHANGED');
           revision++;
           records.delete(input.recordId);
         } else {
           const field = input.fields[0]!;
+          const key = leaseKey(input.collection, input.recordId);
+          if (!field.leaseToken || leases.get(key) !== field.leaseToken) throw problem(409, 'LEASE_LOST');
           if (saved.fieldRevisions.payload !== field.baseRevision)
             throw problem(409, 'FIELD_REVISION_CHANGED');
           revision++;
           records.set(input.recordId, {
             ...saved, revision, values: { payload: field.value }, fieldRevisions: { payload: revision },
           });
+          leases.delete(key);
         }
       }
+      events.push({ kind: input.kind, collection: input.collection, recordId: input.recordId, revision });
       const outcome = { revision };
       receipts.set(input.commandId, outcome);
       await state.fail?.(input, 'after');
       return outcome;
+    },
+    async beginEdit({ collection, recordId, generation }) {
+      if (state.role === 'view') throw problem(403, 'FORBIDDEN');
+      const saved = collectionRows(collection).get(recordId);
+      if (!saved || saved.generation !== generation) throw problem(409, 'RECORD_CHANGED');
+      const key = leaseKey(collection, recordId);
+      if (leases.has(key)) throw problem(409, 'FIELD_BUSY');
+      const token = crypto.randomUUID();
+      const record = structuredClone(saved);
+      leases.set(key, token);
+      let pending: Command | undefined;
+      async function send() {
+        try {
+          const receipt = await control.command(pending!);
+          pending = undefined;
+          return receipt;
+        } catch (error) {
+          const status = (error as { status?: number }).status;
+          if (status !== undefined && status < 500 && ![0, 408, 429].includes(status)) pending = undefined;
+          throw error;
+        }
+      }
+      return {
+        record,
+        get pending() { return Boolean(pending); },
+        async save(value) {
+          pending = {
+            kind: 'update', commandId: crypto.randomUUID(), collection, recordId, generation,
+            fields: [{ field: 'payload', value, baseRevision: record.fieldRevisions.payload ?? 0, leaseToken: token }],
+          };
+          return send();
+        },
+        retrySave: send,
+        async cancel() {
+          if (leases.get(key) === token) leases.delete(key);
+        },
+        finish() {},
+      };
     },
     async source(_name, input = {}) {
       if (!state.linked) throw problem(404, 'DOCUMENT_SOURCE_UNAVAILABLE');
@@ -127,6 +182,19 @@ const report = {
 };
 
 describe('Orders Auto working document payloads', () => {
+  it('updates an existing header with the AppBox field lease', async () => {
+    const doc = memoryDocument();
+    doc.seed(await seedPayload('work', { amount: 15 }));
+    doc.state.fail = (command, phase) => {
+      if (phase === 'before' && command.kind === 'update' &&
+          !('leaseToken' in command.fields[0]!))
+        throw problem(409, 'LEASE_LOST');
+    };
+    const previous = await readPayload(doc.api, 'work');
+    await savePayload(doc.api, 'work', previous, { amount: 12 });
+    expect((await readPayload(doc.api, 'work')).value).toEqual({ amount: 12 });
+  });
+
   it('seeds and reads oversized Cyrillic reports through coherent pages', async () => {
     const doc = memoryDocument();
     const initial = await seedPayload('work', report);
@@ -443,7 +511,7 @@ test('reads and edits one workspace catalog from different report documents usin
       const result = await doc.api.read(query);
       return { ...result, document: { ...result.document, workspaceBase: 'session' as const } };
     },
-    base: { read: base.api.read, command: base.api.command },
+    base: { ...base.api },
   });
   const author = connect(primary, north);
   const colleague = connect(peer, north);
@@ -706,4 +774,104 @@ it('restores the applied ledger in order when one posted movement was revoked', 
   const reopened = (await bridge.load()).workspace!.data.rebalance;
   expect(reopened.ordersApplied!.transfers).toEqual(applied);
   expect(reopened.accepted).toEqual([applied[1]]);
+});
+
+
+test('quantity leases keep drafts separate and preserve independent confirmed values when the snapshot advances', async () => {
+  const doc = memoryDocument('shared-doc', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  const catalog = createSupplierCatalog(state);
+  const address: QuantityAddress = { kind: 'order', branch: 'Получатель', skuCode: 'SKU1' };
+  state.edits = [{ branch: address.branch, skuCode: address.skuCode, qty: 15 }];
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog, catalogSource: null }));
+  const first = new OrdersDocument(doc.api);
+  const second = new OrdersDocument(doc.api);
+  await Promise.all([first.loadSession(), second.loadSession()]);
+  const edit = await first.beginQuantity(address, () => {});
+  expect(edit.value).toBe(15);
+  await expect(second.beginQuantity(address, () => {})).rejects.toMatchObject({ code: 'FIELD_BUSY' });
+  expect((await second.load()).workspace?.data.edits[0]?.qty).toBe(15);
+  const work = (await second.load()).workspace!;
+  await expect(second.save({ ...work, revision: 2, data: { ...work.data, reviewedOrderIds: ['some-order'] } }, 1, []))
+    .rejects.toThrow('Завершите правку количества');
+  let dropped = true;
+  doc.state.fail = (input, phase) => {
+    if (dropped && phase === 'after' && input.kind === 'update' && input.recordId !== payloadHeaderId) {
+      dropped = false;
+      throw problem(500, 'TIMEOUT');
+    }
+  };
+  await edit.save(12);
+  expect(dropped).toBe(false);
+  const writes = doc.commands.filter(command => command.kind === 'update' && command.recordId !== payloadHeaderId);
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+  const saved = (await second.loadSession()).workspace!;
+  expect(saved.data.edits.find(row => row.skuCode === 'SKU1')?.qty).toBe(12);
+  expect(saved.revision).toBe(1);
+  await second.save({ ...saved, revision: 2, data: { ...saved.data, reviewedOrderIds: ['current-review'] } }, 1, []);
+  const folded = (await first.loadSession()).workspace!;
+  expect(folded.data.edits[0]?.qty).toBe(12);
+  expect(folded.data.reviewedOrderIds).toEqual(['current-review']);
+  const again = await second.beginQuantity(address, () => {});
+  expect(again.value).toBe(12);
+  await again.cancel();
+  const afterCancel = await first.beginQuantity(address, () => {});
+  expect(afterCancel.value).toBe(12);
+  await afterCancel.cancel();
+});
+
+
+test('supplier assignment leases are shared by sessions of one space and isolated from another space', async () => {
+  const base = memoryDocument('space-base', true);
+  const otherBase = memoryDocument('other-space-base', true);
+  const state = rebalanceAppState();
+  const catalog = createSupplierCatalog(state)!;
+  const records = await seedPayload('catalog', sharedCatalogFromLocal(catalog));
+  base.seed(records);
+  otherBase.seed(records);
+  function session(id: string, store: typeof base) {
+    const source = memoryDocument(id, true);
+    source.state.team = true;
+    return new OrdersDocument({ ...source.api, base: store.api, async read(query) {
+      const page = await source.api.read(query);
+      return { ...page, document: { ...page.document, workspaceBase: 'session' } };
+    } });
+  }
+  const a = session('a', base), b = session('b', base), c = session('c', otherBase);
+  await Promise.all([a.loadSession(), b.loadSession(), c.loadSession()]);
+  const first = await a.beginCatalogAssignment('SKU1', () => {});
+  await expect(b.beginCatalogAssignment('SKU1', () => {})).rejects.toMatchObject({ code: 'FIELD_BUSY' });
+  const independent = await c.beginCatalogAssignment('SKU1', () => {});
+  await independent.cancel();
+  const supplier = catalog.suppliers!.find(name => name !== catalog.assignments[0]?.primary)!;
+  await first.save({ kind: 'set-primary', skuCodes: ['SKU1'], supplier });
+  const fresh = await b.beginCatalogAssignment('SKU1', () => {});
+  expect(fresh.assignment?.primary).toBe(supplier);
+  await fresh.cancel();
+  expect((await b.loadSession()).catalog?.assignments[0]?.primary).toBe(supplier);
+  expect((await c.loadSession()).catalog?.assignments[0]?.primary).toBe(catalog.assignments[0]?.primary);
+  base.state.role = 'view';
+  await expect(b.beginCatalogAssignment('SKU1', () => {})).rejects.toThrow('только для просмотра');
+});
+
+test('retains the confirmed invoice blocks when a lost reply outlives the source reservation', async () => {
+  const doc = memoryDocument();
+  doc.seed(await seedPayload('invoices', [{ invoice: 'earlier' }]));
+  const previous = await readPayload(doc.api, 'invoices');
+  const next = [{ invoice: 'confirmed' }];
+  let dropped = true;
+  doc.state.fail = (input, phase) => {
+    if (dropped && phase === 'after' && input.kind === 'update' && input.recordId === payloadHeaderId) {
+      dropped = false;
+      throw problem(500, 'TIMEOUT');
+    }
+  };
+  await savePayload(doc.api, 'invoices', previous, next, undefined, async () => {
+    if (!dropped) throw new Error('The source reservation expired');
+  });
+  expect(dropped).toBe(false);
+  expect((await readPayload(doc.api, 'invoices')).value).toEqual(next);
 });
