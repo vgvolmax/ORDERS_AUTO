@@ -6,13 +6,14 @@ import { WorkspaceHistoryPage } from '../features/workspaces/WorkspaceHistoryPag
 import { RebalancingPage } from '../features/rebalancing/RebalancingPage';
 import { ImportPage } from '../features/import/ImportPage';
 import { InvoicesPage, type InvoiceDraftSelection } from '../features/invoices/InvoicesPage';
-import { OrdersPage, type OrderExportRecord } from '../features/orders/OrdersPage';
+import { OrdersPage } from '../features/orders/OrdersPage';
 import { SuppliersPage } from '../features/suppliers/SuppliersPage';
 import { StoreContext, type Store, type AppState, type StatePatch, type WorkspaceRebaseCheck } from './appStore';
 import { createInitialState } from './initialState';
 import { createWorkspaceSession, stateFromWorkspace } from './workspaceSession';
 import { loadActiveWorkspace, loadWorkspaceFile, saveWorkspace, saveWorkspaceView } from '../persistence/workspaces';
 import { loadOrCreateSupplierCatalog, recoverSupplierCatalog } from '../persistence/supplierCatalog';
+import { loadOrderExportRecovery, saveOrderExportRecovery, type OrderExportRecord } from '../persistence/orderExportRecovery';
 import { attachSupplierCatalog } from './catalogSession';
 import { usePageScroll } from './usePageScroll';
 import { AppToast } from '../components/AppToast';
@@ -60,8 +61,10 @@ export function App() {
   } | null>(null);
   const invoiceDirty = useRef(false);
   const invoiceSelection = useRef<InvoiceDraftSelection | null>(null);
+  const [hasInvoiceDraft, setHasInvoiceDraft] = useState(false);
   const reportInvoiceDraft = useCallback(() => {
-    const dirty = invoiceDirty.current || invoiceSelection.current?.hasUnsavedFiles;
+    const dirty = invoiceDirty.current || Boolean(invoiceSelection.current?.hasUnsavedFiles);
+    setHasInvoiceDraft(dirty);
     shared?.saves.setDraft('invoice', dirty ? () => {
       invoiceDirty.current = false;
       invoiceSelection.current = null;
@@ -76,7 +79,22 @@ export function App() {
     invoiceDirty.current = dirty;
     reportInvoiceDraft();
   }, [reportInvoiceDraft]);
-  const [pendingOrderExports, setPendingOrderExports] = useState(() => new Map<string, OrderExportRecord>());
+  const orderExportKey = JSON.stringify([state.workspaceId, state.snapshotId]);
+  const [loadedOrderExportKey, setLoadedOrderExportKey] = useState('');
+  const [pendingOrderExports, setPendingOrderExports] = useState(() =>
+    new Map<string, { record: OrderExportRecord; stored: boolean }>());
+  const hasOrders = Boolean(state.minMax);
+  useEffect(() => {
+    if (initializing || !hasOrders) return;
+    let active = true;
+    void loadOrderExportRecovery(orderExportKey).then((record) => {
+      if (active && record) setPendingOrderExports((current) => current.has(orderExportKey) ? current
+        : new Map(current).set(orderExportKey, { record, stored: true }));
+    }).catch(() => undefined).finally(() => {
+      if (active) setLoadedOrderExportKey(orderExportKey);
+    });
+    return () => { active = false; };
+  }, [orderExportKey, initializing, hasOrders]);
   const session = useRef<ReturnType<typeof createWorkspaceSession> | null>(
     null,
   );
@@ -449,17 +467,18 @@ export function App() {
     } }),
   } : undefined;
   const viewingCatalog = state.page === 'suppliers' && sharedStore?.catalogRevision != null;
+  const viewingInvoiceDraft = state.page === 'invoices' && hasInvoiceDraft;
   const statusTone = checkNeeded ? 'error' : pending
     ? 'busy'
     : state.storageError
       ? 'error'
-      : state.workspaceRevision < 0 && !viewingCatalog
+      : viewingInvoiceDraft || (state.workspaceRevision < 0 && !viewingCatalog)
         ? 'idle'
         : 'saved';
   const status = {
     busy: viewingCatalog ? 'Сохранение справочника…' : 'Сохранение сеанса…',
     error: checkNeeded ? 'Сохранение требует проверки' : 'Изменения не сохранены',
-    idle: 'Начните с загрузки отчётов',
+    idle: viewingInvoiceDraft ? 'Черновик сверки не сохранён' : 'Начните с загрузки отчётов',
     saved: sharedStore ? !sharedStore.editable ? 'AppBox · Только просмотр'
       : viewingCatalog ? 'Справочник сохранён в AppBox' : 'Сеанс сохранён в AppBox'
       : 'Сеанс сохранён на этом компьютере',
@@ -476,11 +495,12 @@ export function App() {
       </button>
     </div>
   ) : null;
-  const orderExportKey = JSON.stringify([state.workspaceId, state.snapshotId]);
-  const rememberOrderExport = (record: OrderExportRecord | null) => {
+  const pendingOrderExport = pendingOrderExports.get(orderExportKey);
+  const rememberOrderExport = async (record: OrderExportRecord | null) => {
+    const stored = await saveOrderExportRecovery(orderExportKey, record).then(() => true, () => false);
     setPendingOrderExports((current) => {
       const next = new Map(current);
-      if (record) next.set(orderExportKey, record);
+      if (record) next.set(orderExportKey, { record, stored });
       else next.delete(orderExportKey);
       return next;
     });
@@ -546,7 +566,9 @@ export function App() {
           ) : state.page === 'invoices' ? null : (
             <OrdersPage
               onReconcile={(orderIds) => openInvoiceSource(undefined, orderIds)}
-              pendingExport={pendingOrderExports.get(orderExportKey) ?? null}
+              pendingExport={pendingOrderExport?.record ?? null}
+              restoringExport={hasOrders && loadedOrderExportKey !== orderExportKey}
+              exportRecoveryStored={pendingOrderExport?.stored ?? true}
               onPendingExportChange={rememberOrderExport}
             />
           )}

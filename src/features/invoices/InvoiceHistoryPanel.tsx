@@ -26,8 +26,10 @@ type Ranking = keyof typeof rankings;
 const date = (value: string) => new Date(value).toLocaleDateString('ru-RU');
 
 export function InvoiceHistoryPanel({
+  active = true,
   records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, saveRecovery, sessionTitle, onReload, onRefresh, onOpen,
 }: {
+  active?: boolean;
   records: InvoiceHistoryRecord[];
   backupRecords: InvoiceHistoryRecord[];
   workspaceName?: string | undefined;
@@ -155,6 +157,8 @@ export function InvoiceHistoryPanel({
       setBusy(false);
     }
   }
+
+  if (!active) return null;
 
   return <section className="panel invoice-result invoice-history" aria-labelledby="invoice-history-heading">
     <div className="section-heading">

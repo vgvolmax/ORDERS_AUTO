@@ -39,6 +39,7 @@ export type InvoiceAction = (
   busyLabel: string,
   run: (isCurrent: () => boolean) => void | Promise<void>,
   failureMessage: string,
+  verifyBundle?: boolean,
 ) => Promise<boolean>;
 
 const csvType = 'text/csv;charset=utf-8';
@@ -242,6 +243,7 @@ export function InvoiceResults({
         onExported();
       },
       'Не удалось скачать корректировку. Повторите выгрузку.',
+      true,
     );
   }
 
@@ -259,7 +261,7 @@ export function InvoiceResults({
       } catch {
         if (isCurrent()) setCopyFallback(text);
       }
-    }, 'Не удалось подготовить таблицу для копирования.');
+    }, 'Не удалось подготовить таблицу для копирования.', true);
   }
 
   const adjustmentColumns: VirtualColumn<InvoiceAdjustment>[] = [
