@@ -1,5 +1,6 @@
-import { useId, useRef, useState } from 'react';
+import { useContext, useId, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import { StoreContext } from '../../app/appStore';
 import { useAppBoxDraft } from '../../app/useAppBoxDraft';
 import { useBeforeUnloadWarning } from '../../app/useBeforeUnloadWarning';
 import { Dialog, useModalLayer } from '../../components/Dialog';
@@ -63,6 +64,9 @@ export function TransferDrawer({
   error: string;
   ariaLabel?: string;
 }) {
+  const store = useContext(StoreContext);
+  const editor = store?.shared?.quantityEditor;
+  const runId = useRef(store?.state.rebalance.proposal?.runId).current;
   const ref = useRef<HTMLElement>(null);
   const directionsId = useId();
   const [query, setQuery] = useState('');
@@ -107,13 +111,20 @@ export function TransferDrawer({
     (line) => line.decision === 'PROPOSED' && quantityDrafts.has(line.id),
   );
   useBeforeUnloadWarning(hasUnsavedQuantities);
-  useAppBoxDraft(hasUnsavedQuantities, () => {
+  function discardQuantities() {
+    if (editor && runId) for (const line of doc.lines) {
+      editor.cancel({ kind: 'transfer', runId, sourceLineId: line.sourceLineId });
+    }
     setQuantityDrafts(new Map());
     setDiscardOpen(false);
-  });
+  }
+  useAppBoxDraft(hasUnsavedQuantities, discardQuantities);
   function closeDrawer() {
     if (hasUnsavedQuantities) setDiscardOpen(true);
-    else onClose();
+    else {
+      discardQuantities();
+      onClose();
+    }
   }
   useModalLayer(ref, () => {
     if (directionLine) closeDirections(true);
@@ -592,7 +603,7 @@ export function TransferDrawer({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    flushSync(() => setDiscardOpen(false));
+                    flushSync(discardQuantities);
                     onClose();
                   }}
                 >

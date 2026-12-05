@@ -471,7 +471,8 @@ export function RebalancingPage() {
     const active = await readActiveWorkspaceRevision();
     if (
       active?.workspaceId !== state.workspaceId ||
-      active.revision !== state.workspaceRevision
+      active.revision !== state.workspaceRevision ||
+      (active.appBoxQuantityRevision ?? 0) !== (state.appBoxQuantityRevision ?? 0)
     ) {
       throw new StaleRebalanceExportError(staleExportMessage);
     }

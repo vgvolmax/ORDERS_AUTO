@@ -1,0 +1,156 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { expect, test, type FrameLocator, type Page } from '@playwright/test';
+import { seedSupplierAssignments } from '../../src/domain/supplierAssignments';
+import { createSupplierCatalog } from '../../src/domain/supplierCatalog';
+import { workspaceFromState } from '../../src/app/workspaceSession';
+import { sharedCatalogFromLocal } from '../../src/domain/sharedSupplierCatalog';
+import { seedPayload, type WorkingDocumentBridge } from '../../src/appbox/documentValue';
+import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+
+// Run with the isolated AppBox browser-test server listening at this URL.
+const origin = process.env.BOOST_APPBOX_TEST_ORIGIN;
+test.skip(!origin, 'Requires the isolated AppBox test server');
+
+async function login(page: Page, login: string, password: string) {
+  await page.goto(origin + '/login');
+  await page.getByLabel('Логин', { exact: true }).fill(login);
+  await page.getByLabel('Пароль', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Войти', exact: true }).click();
+}
+
+async function headers(page: Page) {
+  const { csrfToken } = await (await page.request.get(origin + '/api/auth/csrf')).json();
+  return { Origin: origin!, 'X-CSRF-Token': csrfToken };
+}
+
+async function command(page: Page, path: string, data: object, method = 'POST') {
+  const response = await page.request.fetch(origin + path, { method, headers: await headers(page), data });
+  expect(response.ok(), await response.text()).toBe(true);
+  return response.json();
+}
+
+async function openOrders(frame: FrameLocator) {
+  await frame.getByRole('button', { name: 'Заказы', exact: true }).click();
+}
+
+test('real AppBox keeps the other editor on the saved cell value until confirmation', async ({ browser, page }) => {
+  await login(page, 'owner', 'browser owner password');
+  await expect(page.getByRole('region', { name: 'Рабочий стол', exact: true })).toBeVisible();
+  const archive = await readFile('dist/ORDERS_AUTO.appbox.zip');
+  const response = await page.request.post(origin + '/api/admin/uploads/install', {
+    headers: await headers(page),
+    multipart: {
+      commandId: randomUUID(),
+      options: JSON.stringify({ sourceHash: createHash('sha256').update(archive).digest('hex') }),
+      file: { name: 'ORDERS_AUTO.appbox.zip', mimeType: 'application/zip', buffer: archive },
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  const { app, version } = (await response.json()).result;
+  await command(page, `/api/admin/apps/${app.id}/versions/${version.id}/publish`, {
+    commandId: randomUUID(), expectedPublicationEpoch: 0,
+  });
+  const reader = await command(page, '/api/admin/users', {
+    commandId: randomUUID(), login: 'boost-colleague', displayName: 'Коллега Буста', role: 'employee',
+    grants: [{ appId: app.id, permission: 'use' }],
+  });
+  const { targetId: spaceId } = await command(page, '/api/admin/spaces', {
+    commandId: randomUUID(), name: 'Проверка Буста', description: '',
+  });
+  const spacePath = `/api/admin/spaces/${spaceId}`;
+  const space = async () => (await page.request.get(origin + spacePath)).json();
+  for (const id of [(await (await page.request.get(origin + '/api/auth/me')).json()).user.id, reader.targetId]) {
+    await command(page, `${spacePath}/members/${id}`, {
+      commandId: randomUUID(), expectedRevision: (await space()).revision, member: true,
+    }, 'PUT');
+  }
+  const { app: published } = await (await page.request.get(origin + `/api/admin/apps/${app.id}`)).json();
+  await command(page, `${spacePath}/apps/${app.id}/placement`, {
+    commandId: randomUUID(), expectedRevision: (await space()).revision, expectedAppRevision: published.revision,
+    placement: { position: 0 },
+  }, 'PUT');
+  const state = rebalanceAppState();
+  const secondSku = { ...state.minMax!.skus[0]!, code: 'SKU2', name: 'Соседняя строка', article: 'A2' };
+  state.minMax!.skus.push(secondSku);
+  state.minMax!.branchStocks.push(...state.minMax!.branchStocks.map(row => ({ ...row, skuCode: 'SKU2' })));
+  state.suppliers!.history.push({ ...state.suppliers!.history[0]!, skuCode: 'SKU2', skuName: secondSku.name });
+  state.supplierAssignments = seedSupplierAssignments(state.suppliers!.history);
+  const catalog = createSupplierCatalog(state)!;
+  state.edits = [
+    { branch: 'Получатель', skuCode: 'SKU1', qty: 15 },
+    { branch: 'Получатель', skuCode: 'SKU2', qty: 20 },
+  ];
+  state.workspaceRevision = 1;
+  const records = await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog, catalogSource: null });
+  const catalogRecords = await seedPayload('catalog', sharedCatalogFromLocal(catalog));
+  const spaceUrl = `${origin}/apps/${app.slug}?space=${spaceId}`;
+  await page.goto(spaceUrl);
+  const setup = page.frameLocator('iframe');
+  await expect(setup.getByRole('navigation', { name: 'Основная навигация' })).toBeVisible();
+  const intake = setup.locator('body').evaluate(async (_body, seed) => {
+    const sdk = (window as unknown as { AppBoxWorkingDocument: WorkingDocumentBridge }).AppBoxWorkingDocument;
+    for (const row of seed.catalogRecords) await sdk.base!.command({ ...row, kind: 'insert', commandId: crypto.randomUUID() });
+    const created = await sdk.openOrCreate({ commandId: crypto.randomUUID(), title: 'Проверка двух редакторов Буста',
+      intakeKey: seed.intakeKey, initialData: { formatVersion: 1, records: seed.records } });
+    return created.document;
+  }, { catalogRecords, records, intakeKey: createHash('sha256').update('boost-fixture').digest('hex') });
+  await page.getByRole('dialog', { name: 'Открыть рабочую сессию' }).getByRole('button', { name: 'Продолжить' }).click();
+  const document = await intake;
+  const other = await browser.newContext();
+  try {
+    const colleague = await other.newPage();
+    await login(colleague, 'boost-colleague', reader.temporaryPassword);
+    await colleague.getByLabel('Новый пароль', { exact: true }).fill('boost browser collaborator password');
+    await colleague.getByLabel('Повторите пароль', { exact: true }).fill('boost browser collaborator password');
+    await colleague.getByRole('button', { name: 'Сохранить пароль', exact: true }).click();
+    await expect(colleague.getByRole('region', { name: 'Рабочий стол', exact: true })).toBeVisible();
+    const url = `${spaceUrl}&document=${document.id}`;
+    await Promise.all([page.goto(url), colleague.goto(url)]);
+    const a = page.frameLocator('iframe'), b = colleague.frameLocator('iframe');
+    await Promise.all([openOrders(a), openOrders(b)]);
+    await a.locator('.order-cell').first().click();
+    await b.getByRole('button', { name: /^Все заказы / }).first().click();
+    const aQty = a.getByLabel('Количество SKU1', { exact: true });
+    const bQty = b.getByLabel('Количество SKU1 Получатель', { exact: true });
+    const neighbor = b.getByLabel('Количество SKU2 Получатель', { exact: true });
+    await expect(aQty).toHaveValue('15');
+    await expect(bQty).toHaveValue('15');
+    await aQty.click();
+    await expect(aQty).toBeEditable();
+    await aQty.fill('12');
+    await expect(bQty).toHaveClass(/appbox-quantity-busy/);
+    await expect(bQty).toHaveValue('15');
+    await expect(bQty).not.toBeEditable();
+    await expect(b.getByRole('tooltip')).toHaveCount(0);
+    await bQty.hover();
+    await expect(b.getByRole('tooltip')).toHaveText('Редактируется');
+    await neighbor.click();
+    await expect(neighbor).toBeEditable();
+    await neighbor.fill('18');
+    await bQty.hover();
+    await expect(b.getByRole('tooltip')).toBeVisible();
+    await aQty.press('Enter');
+    await expect(bQty).toHaveValue('12');
+    await expect(bQty).not.toHaveClass(/appbox-quantity-busy/);
+    await expect(b.getByRole('tooltip')).toHaveCount(0);
+    await expect(neighbor).toHaveValue('18');
+    await neighbor.press('Escape');
+    await expect(neighbor).toHaveValue('20');
+    const aNeighbor = a.getByLabel('Количество SKU2', { exact: true });
+    await expect(aNeighbor).not.toHaveClass(/appbox-quantity-busy/);
+    await aNeighbor.click();
+    await expect(aNeighbor).toBeEditable();
+    await aNeighbor.press('Escape');
+    await bQty.click();
+    await expect(bQty).toBeEditable();
+    await expect(bQty).toHaveValue('12');
+    await bQty.fill('13');
+    await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await b.getByRole('dialog', { name: 'Закрыть карточку без сохранения?' }).getByRole('button', { name: 'Закрыть без сохранения' }).click();
+    await expect(aQty).toHaveValue('12');
+    await expect(aQty).not.toHaveClass(/appbox-quantity-busy/);
+  } finally {
+    await other.close().catch(() => undefined);
+  }
+});

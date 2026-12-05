@@ -47,6 +47,7 @@ export function workspaceFromState(state: AppState): StoredWorkspace {
     schemaVersion: 1,
     workspaceId: state.workspaceId,
     revision: state.workspaceRevision,
+    ...(state.appBoxQuantityRevision === undefined ? {} : { appBoxQuantityRevision: state.appBoxQuantityRevision }),
     snapshotId: state.snapshotId,
     createdAt: state.workspaceCreatedAt,
     updatedAt: new Date().toISOString(),
@@ -78,6 +79,7 @@ export function stateFromWorkspace(w: StoredWorkspace): AppState {
     ...w.data,
     workspaceId: w.workspaceId,
     workspaceRevision: w.revision,
+    ...(w.appBoxQuantityRevision === undefined ? {} : { appBoxQuantityRevision: w.appBoxQuantityRevision }),
     snapshotId: w.snapshotId,
     workspaceCreatedAt: w.createdAt,
   });
@@ -402,6 +404,7 @@ export function createWorkspaceSession({
                 latest.snapshotId !== previous.snapshotId ||
                 latest.workspaceRevision < previous.workspaceRevision ||
                 (latest.workspaceRevision === previous.workspaceRevision &&
+                  latest.appBoxQuantityRevision === previous.appBoxQuantityRevision &&
                   latest.catalog?.revision === previous.catalog?.revision)) throw error;
             rebase(previous, latest);
             previous = adoptLatest(latest);

@@ -1,9 +1,11 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../app/appStore';
 import { useDerivedState } from '../../app/useDerivedState';
 import { usePreference } from '../../app/usePreference';
 import { PurchasingDataAlert } from '../../components/PurchasingDataAlert';
-import { Button, EmptyState } from '../../components/ui';
+import type { AssignmentEdit } from '../../appbox/editableCatalog';
+import { documentErrorCode } from '../../appbox/documentValue';
+import { Alert, Button, EmptyState } from '../../components/ui';
 import type { CatalogBase } from '../../domain/catalogChange';
 import {
   applySupplierAssignmentChange,
@@ -80,6 +82,19 @@ function SupplierWorkspace({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const savingRef = useRef(false);
+  const assignmentEdit = useRef<AssignmentEdit | undefined>(undefined);
+  const opening = useRef(false);
+  const mounted = useRef(true);
+  const [openingAssignment, setOpeningAssignment] = useState(false);
+  const [assignmentNotice, setAssignmentNotice] = useState('');
+  const [assignmentLost, setAssignmentLost] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      void assignmentEdit.current?.cancel().catch(() => undefined);
+    };
+  }, []);
   const productTab = useRef<HTMLButtonElement>(null);
   const products = useMemo(() => {
     const saved = state.catalog?.products;
@@ -117,18 +132,47 @@ function SupplierWorkspace({
     setSelection({ snapshotId: state.snapshotId, skuCodes });
   }
 
-  function openDialog(next: AssignmentDialog) {
+  async function openDialog(next: AssignmentDialog) {
+    if (opening.current) return;
     setError('');
+    setAssignmentLost(false);
+    setAssignmentNotice('');
+    if ('skuCode' in next && shared?.beginAssignment && !readOnly) {
+      opening.current = true;
+      setOpeningAssignment(true);
+      try {
+        const edit = await shared.beginAssignment(next.skuCode, error => {
+          if (!mounted.current) return;
+          setAssignmentLost(true);
+          setError(error.message);
+        });
+        if (!mounted.current) {
+          await edit.cancel().catch(() => undefined);
+          return;
+        }
+        assignmentEdit.current = edit;
+      } catch (reason) {
+        if (mounted.current) setAssignmentNotice(documentErrorCode(reason) === 'FIELD_BUSY'
+          ? 'Связи этого товара уже редактируются.'
+          : reason instanceof Error ? reason.message : 'Не удалось открыть связи товара.');
+        return;
+      } finally {
+        opening.current = false;
+        if (mounted.current) setOpeningAssignment(false);
+      }
+    }
     setDialog(next);
   }
 
   function closeDialog() {
     if (savingRef.current) return;
+    void assignmentEdit.current?.cancel().catch(() => undefined);
+    assignmentEdit.current = undefined;
     setDialog(null);
   }
 
   async function save(command: SupplierAssignmentCommand, success: string) {
-    if (savingRef.current) return false;
+    if (savingRef.current || assignmentLost) return false;
     if (readOnly) {
       setError('Общий документ доступен только для чтения. Изменение связей запрещено.');
       return false;
@@ -137,6 +181,14 @@ function SupplierWorkspace({
     setSaving(true);
     setError('');
     try {
+      const edit = assignmentEdit.current;
+      if (edit) {
+        await edit.save(command);
+        assignmentEdit.current = undefined;
+        setDialog(null);
+        set({ toast: success });
+        return true;
+      }
       if (shared && ownsCatalog) {
         await shared.changeCatalog({ kind: 'assign', command }, success);
         return true;
@@ -175,6 +227,7 @@ function SupplierWorkspace({
       else set(patch(state));
       return true;
     } catch (error) {
+      if (['LEASE_LOST', 'RECORD_CHANGED'].includes(String(documentErrorCode(error)))) setAssignmentLost(true);
       setError(shared && error instanceof Error ? error.message : 'Не удалось сохранить связи поставщиков. Повторите действие.');
       return false;
     } finally {
@@ -192,6 +245,8 @@ function SupplierWorkspace({
 
   return (
     <>
+      {openingAssignment && <small role="status">Открываем связи товара…</small>}
+      {assignmentNotice && <Alert tone="warning">{assignmentNotice}</Alert>}
       {!catalogOnly && <PurchasingDataAlert issues={derived.projection.dataIssues} />}
       <div className="workspace-tabs supplier-views" role="group" aria-label="Представления поставщиков">
         <button ref={productTab} aria-pressed={view === 'products'} onClick={() => setView('products')}>
@@ -224,8 +279,8 @@ function SupplierWorkspace({
           onFiltersChange={view === 'inactive' ? setInactiveFilters : setFilters}
           selectedCodes={selectedCodes}
           onSelect={select}
-          onOpenProduct={(skuCode) => openDialog({ skuCode })}
-          onOpenBulk={(visibleCodes) => openDialog({ skuCodes: selectedCodes, visibleCodes })}
+          onOpenProduct={(skuCode) => void openDialog({ skuCode })}
+          onOpenBulk={(visibleCodes) => void openDialog({ skuCodes: selectedCodes, visibleCodes })}
         />
         {view === 'suppliers' && (
           <>
@@ -253,10 +308,11 @@ function SupplierWorkspace({
       {product && (
         <ProductSupplierDialog
           product={product}
-          assignment={assignmentsByCode.get(product.code)}
+          assignment={assignmentEdit.current ? assignmentEdit.current.assignment : assignmentsByCode.get(product.code)}
           saving={saving}
-          suppliers={suppliers}
+          suppliers={assignmentEdit.current?.suppliers ?? suppliers}
           error={error}
+          readOnly={assignmentLost}
           onDismissError={() => setError('')}
           onSave={save}
           onClose={closeDialog}

@@ -4,6 +4,7 @@ import { moneySum } from '../../domain/money';
 import { Dialog, useModalLayer } from '../../components/Dialog';
 import type { OrderLine, ValidationIssue } from '../../domain/types';
 import type { WorkflowOrder } from '../../app/selectors';
+import { useCloseQuantityEditor } from '../../components/useCloseQuantityEditor';
 import { QuantityInput } from '../../components/QuantityInput';
 import { Alert, Button } from '../../components/ui';
 import { QuantitySummary } from '../../components/QuantitySummary';
@@ -63,7 +64,8 @@ export function OrderDrawer({
   onExport: (allowBelowThreshold: boolean) => void;
 }) {
   const ref = useRef<HTMLElement>(null);
-  useModalLayer(ref, onClose);
+  const closeEditor = useCloseQuantityEditor(() => order.lines.map(({ branch, skuCode }) => ({ kind: 'order', branch, skuCode })), onClose);
+  useModalLayer(ref, closeEditor.close);
   const [overrideOpen, setOverrideOpen] = useState(false);
   const canNormalExport =
     order.status === 'READY' || order.status === 'EXPORTED';
@@ -104,6 +106,7 @@ export function OrderDrawer({
           <QuantityInput
             className={line.orderQty !== line.calculatedQty ? 'manual-qty' : ''}
             aria-label={`Количество ${line.skuCode}`}
+            quantityAddress={{ kind: 'order', skuCode: line.skuCode, branch: line.branch }}
             value={line.orderQty}
             disabled={line.excluded || Boolean(quantityRestriction)}
             onCommit={(qty) => onEdit(line.skuCode, line.branch, qty)}
@@ -146,7 +149,7 @@ export function OrderDrawer({
       className="drawer-back"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.currentTarget === event.target) onClose();
+        if (event.currentTarget === event.target) closeEditor.close();
       }}
     >
       <aside
@@ -184,7 +187,7 @@ export function OrderDrawer({
               )}
             </div>
           </div>
-          <button className="close" onClick={onClose} aria-label="Закрыть">
+          <button className="close" onClick={closeEditor.close} aria-label="Закрыть">
             ×
           </button>
         </div>
@@ -226,7 +229,7 @@ export function OrderDrawer({
           />
           {!order.reviewed && (
             <Button className={reviewNextIsPrimary ? 'secondary' : ''} disabled={saving} onClick={async () => {
-              if (await onReviewedChange(true) === true) onClose();
+              if (await onReviewedChange(true) === true) closeEditor.close();
             }}>Проверить и закрыть</Button>
           )}
           {onReviewAndNext && (
@@ -236,7 +239,7 @@ export function OrderDrawer({
             </Button>
           )}
           {order.reviewed && (
-            <Button className={reconcileIsPrimary || reviewNextIsPrimary ? 'secondary' : ''} onClick={onClose}>
+            <Button className={reconcileIsPrimary || reviewNextIsPrimary ? 'secondary' : ''} onClick={closeEditor.close}>
               Закрыть состав
             </Button>
           )}
@@ -265,6 +268,7 @@ export function OrderDrawer({
           )}
         </div>
       </aside>
+      {closeEditor.confirmation}
       {overrideOpen && (
         <Dialog
           title="Выгрузить заказ ниже порога?"

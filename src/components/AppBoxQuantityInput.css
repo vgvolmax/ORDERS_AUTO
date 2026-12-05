@@ -1,0 +1,45 @@
+.appbox-quantity {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.appbox-quantity > input {
+  min-width: 0;
+}
+
+.appbox-quantity > input.appbox-quantity-busy {
+  outline: 2px solid #b78432;
+  outline-offset: -2px;
+  background: color-mix(in srgb, #f8c56d 23%, var(--surface, Canvas));
+  cursor: default;
+}
+
+.appbox-quantity-action {
+  flex: 0 0 22px;
+  padding: 2px;
+  min-width: 22px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.appbox-quantity-action:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.appbox-quantity-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: #27313e;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.25;
+}

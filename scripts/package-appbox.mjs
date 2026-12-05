@@ -154,6 +154,7 @@ export async function packageAppBox(
       version: process.env.APPBOX_VERSION || version + (shortSha ? '+' + shortSha : ''),
       entry: 'index.html',
       mode: 'stateless',
+      workingDocumentEditing: 'field-leases-v1',
       workingDocument: {
         schemaVersion: 1,
         sdkVersion: 1,

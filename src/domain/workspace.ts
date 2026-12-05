@@ -90,6 +90,7 @@ export class WorkspaceConflictError extends Error {
 export interface ActiveWorkspace {
   workspaceId: string;
   revision: number;
+  appBoxQuantityRevision?: number;
 }
 export interface StoredWorkspace {
   schemaVersion: 1;
@@ -100,6 +101,7 @@ export interface StoredWorkspace {
   updatedAt: string;
   data: WorkspaceData;
   previousActive?: ActiveWorkspace;
+  appBoxQuantityRevision?: number;
 }
 export type WorkspaceMetadata = Pick<
   StoredWorkspace,

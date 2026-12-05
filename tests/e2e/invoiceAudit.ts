@@ -129,6 +129,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   };
   await publish(initialState);
   await page.exposeFunction('audit88read', read);
+  await page.exposeFunction('audit88changes', () => ({ revision, role: doc().role, changes: [], busyFields: [] }));
   await page.exposeFunction('audit88command', async (command: Command) => {
     const before = beforeInvoiceCommand;
     if (command.collection === 'invoices' && before) {
@@ -210,15 +211,42 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   await page.exposeFunction('audit88create', () => { opens++; return { document:doc(), replayed:false }; });
   await page.addInitScript((team) => {
     const client = window as unknown as Record<string, unknown>;
+    type Api = WorkingDocumentBridge;
+    const read = client.audit88read as Api['read'];
+    const command: Api['command'] = async (input) => {
+      const response = await (client.audit88command as Api['command'])(input);
+      if (response.revision === -1) throw Object.assign(new Error('Рабочий документ изменился'), {status:409,code:'FIELD_REVISION_CHANGED'});
+      return response;
+    };
+    const beginEdit: NonNullable<Api['beginEdit']> = async ({collection, recordId, field, generation}) => {
+      const row = (await read({ collection })).records.find(item => item.id === recordId)!;
+      let pending: Parameters<Api['command']>[0] | undefined;
+      const send = async () => {
+        try {
+          const receipt = await command(pending!);
+          pending = undefined;
+          return receipt;
+        } catch (error) {
+          if ((error as { code?: string }).code === 'FIELD_REVISION_CHANGED') pending = undefined;
+          throw error;
+        }
+      };
+      return {
+        record: row, get pending() { return Boolean(pending); },
+        save(value) {
+          pending = {kind: 'update', commandId: crypto.randomUUID(), collection, recordId, generation,
+            fields: [{field, value, baseRevision: row.fieldRevisions.payload!, leaseToken: crypto.randomUUID()}]};
+          return send();
+        },
+        retrySave: send,
+        async cancel() {}, finish() {},
+      };
+    };
     Object.defineProperty(window, 'AppBoxWorkingDocument', { value: {
-      read:client.audit88read, command:async (...args: unknown[]) => {
-        const response = await (client.audit88command as (...input: unknown[]) => Promise<{ revision: number }>)(...args);
-        if (response.revision === -1) throw Object.assign(new Error('Рабочий документ изменился'), {status:409,code:'FIELD_REVISION_CHANGED'});
-        return response;
-      },
+      read, command, beginEdit, changes: client.audit88changes,
       source: async () => { throw Object.assign(new Error(), {code:'DOCUMENT_SOURCE_UNAVAILABLE'}); },
       ...(team && {
-        base:{ read:client.audit88base, command:client.audit88command },
+        base:{ read:client.audit88base, command },
         listSessions:client.audit88list, readSession:client.audit88archived, openOrCreate:client.audit88create,
         openSession: async ({documentId}: {documentId:string}) => (client.audit102openSession as (id: string) => Promise<{documentId: string}>)(documentId),
       }),
@@ -1372,6 +1400,8 @@ test('protects unsaved transfer quantities in AppBox and on browser reload', asy
   const qty = drawer.getByRole('spinbutton',{name:'Количество SKU1',exact:true});
   const original = await qty.inputValue();
   const draft = String(Number(original)-1);
+  await qty.click();
+  await expect(qty).toBeEditable();
   await qty.fill(draft);
   await expect(drawer.getByText('Сохраните или отмените правки количества.',{exact:true})).toBeVisible();
   await drawer.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
@@ -1453,6 +1483,8 @@ test('preserves the transfer draft after a colleague replaces the calculation', 
   const qty = drawer.getByLabel('Количество SKU1',{exact:true});
   const original = await qty.inputValue();
   const draft = String(Number(original) - 1);
+  await qty.click();
+  await expect(qty).toBeEditable();
   await qty.fill(draft);
   await expect(page.locator('html')).toHaveAttribute('data-invoice-draft','true');
   await expect(drawer.getByText('Сохраните или отмените правки количества.',{exact:true})).toBeVisible();

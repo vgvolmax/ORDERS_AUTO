@@ -1,0 +1,118 @@
+import { useId, useState, useSyncExternalStore, type InputHTMLAttributes } from 'react';
+import { createPortal } from 'react-dom';
+import type { QuantityAddress } from '../appbox/editableCells';
+import type { QuantityEditor } from '../appbox/quantityEditor';
+import './AppBoxQuantityInput.css';
+
+type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'>;
+
+export function AppBoxQuantityInput({ address, editor, busy, value, validate, onDraftChange, className = '', ...props }: InputProps & {
+  address: QuantityAddress;
+  editor: QuantityEditor;
+  busy: boolean;
+  value: number;
+  validate?: (text: string) => string | undefined;
+  onDraftChange?: (text: string | undefined) => void;
+}) {
+  const feedbackId = useId();
+  const label = props['aria-label'];
+  const [pointer, setPointer] = useState<{ left: number; top: number }>();
+  const [justBlocked, setJustBlocked] = useState(false);
+  const draft = useSyncExternalStore(editor.subscribe, () => editor.get(address));
+  const blocked = !draft && (busy || justBlocked);
+  const phase = draft?.phase;
+  const validation = phase === 'editing' && draft ? validate?.(draft.text) ||
+    (draft.text === '' || !Number.isFinite(Number(draft.text)) || Number(draft.text) < 0
+      ? 'Введите неотрицательное количество.' : '') : '';
+  const feedback = phase === 'opening' ? 'Открываем поле…' : draft?.error;
+  const error = Boolean(draft?.error || validation);
+  const active = phase === 'editing' || phase === 'saving' || phase === 'lost';
+  function open() {
+    if (props.disabled || active || phase === 'opening') return;
+    editor.cancel(address);
+    setJustBlocked(false);
+    void editor.open(address, value).then(outcome => {
+      if (outcome === 'busy') {
+        setJustBlocked(true);
+        // The SDK watch supplies subsequent state. This hint covers only the rejected request.
+        window.setTimeout(() => setJustBlocked(false), 1000);
+      }
+    });
+  }
+  function cancel() {
+    editor.cancel(address);
+    onDraftChange?.(undefined);
+  }
+  function save() {
+    if (phase !== 'editing' || validation || props.disabled) return;
+    void editor.save(address).then(() => {
+      if (!editor.get(address)) onDraftChange?.(undefined);
+    });
+  }
+  return <>
+    <span
+      className="appbox-quantity"
+      data-inline-escape={draft ? '' : undefined}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && draft && phase !== 'saving' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          cancel();
+        }
+      }}
+      onPointerMove={event => {
+        if (blocked || !draft) setPointer({
+          left: Math.min(event.clientX + 12, window.innerWidth - 116),
+          top: event.clientY + 28 > window.innerHeight ? event.clientY - 30 : event.clientY + 15,
+        });
+      }}
+      onPointerLeave={() => setPointer(undefined)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget) &&
+          (phase === 'opening' || (phase === 'editing' && draft?.text === String(draft?.value)))) cancel();
+      }}
+    >
+      <input {...props}
+        className={`input ${className}${blocked ? ' appbox-quantity-busy' : ''}`}
+        type={phase === 'lost' ? 'text' : 'number'}
+        min={props.min ?? 0}
+        step={props.step ?? 'any'}
+        value={active ? draft!.text : value}
+        readOnly={phase !== 'editing'}
+        aria-busy={phase === 'opening' || phase === 'saving'}
+        aria-description={blocked ? 'Редактируется' : undefined}
+        aria-invalid={error}
+        aria-describedby={[props['aria-describedby'], feedback || validation ? feedbackId : null].filter(Boolean).join(' ') || undefined}
+        onClick={open}
+        onChange={event => {
+          editor.change(address, event.currentTarget.value);
+          onDraftChange?.(event.currentTarget.value);
+        }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Enter' && phase !== 'lost') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (phase === 'editing') save();
+            else open();
+          }
+        }}
+      />
+      {(phase === 'editing' || phase === 'saving') && <>
+        <button type="button" className="appbox-quantity-action" aria-label={`Сохранить · ${label}`} title="Сохранить (Enter)"
+          disabled={phase === 'saving' || Boolean(validation) || props.disabled} onClick={save}>✓</button>
+        <button type="button" className="appbox-quantity-action" aria-label={`Отменить · ${label}`} title="Отменить (Esc)"
+          disabled={phase === 'saving'} onClick={cancel}>×</button>
+      </>}
+      {phase === 'lost' && <button type="button" className="link" onClick={() => { cancel(); void editor.open(address, value); }}>
+        Открыть заново
+      </button>}
+    </span>
+    {(feedback || validation) && <small className={error ? 'danger-text' : ''} id={feedbackId} role={error ? 'alert' : 'status'}>
+      {validation || feedback}
+    </small>}
+    {blocked && pointer && createPortal(<span className="appbox-quantity-tooltip" style={pointer} role="tooltip">
+      Редактируется
+    </span>, document.body)}
+  </>;
+}

@@ -87,7 +87,9 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
     sourceId,
     selectSource: (id: string) => setArchiveId(id === currentId ? null : id),
     orders: archiveId ? selectedArchive?.orders ?? noOrders : currentOrders,
-    historyWorkspace: { workspaceId: currentId, revision: currentRevision },
+    historyWorkspace: { workspaceId: currentId, revision: currentRevision,
+      ...(state.appBoxQuantityRevision && { appBoxQuantityRevision: state.appBoxQuantityRevision }),
+    },
     historyBlocked: posting ? postingStatusMessage(posting) : undefined,
     historyReadOnly: shared?.editable === false || shared?.sessionEditable === false,
     transferSaving: !archiveId && transfersBeingSaved(state.rebalance),
@@ -105,7 +107,8 @@ export function useInvoiceOrders(initialSourceId?: string, basis: InvoiceOrderBa
       if (archiveId && check !== true) return;
       const active = await readActiveWorkspaceRevision();
       if (active?.workspaceId === currentId) {
-        if (active.revision === currentRevision) return;
+        if (active.revision === currentRevision &&
+          (active.appBoxQuantityRevision ?? 0) === (state.appBoxQuantityRevision ?? 0)) return;
         if (typeof check === 'function') {
           const latest = await loadActiveWorkspace();
           if (latest?.workspaceId === currentId) {

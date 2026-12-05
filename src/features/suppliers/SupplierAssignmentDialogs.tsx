@@ -42,6 +42,7 @@ export function ProductSupplierDialog({
   product,
   assignment,
   saving,
+  readOnly = false,
   suppliers = SUPPLIER_POOL,
   error,
   onDismissError,
@@ -51,6 +52,7 @@ export function ProductSupplierDialog({
   product: CatalogProduct;
   assignment: SupplierAssignment | undefined;
   onDismissError: () => void;
+  readOnly?: boolean;
 }) {
   const [primary, setPrimary] = useState('');
   const [additional, setAdditional] = useState('');
@@ -93,15 +95,15 @@ export function ProductSupplierDialog({
             <h3>Основной</h3>
             <p>{currentPrimary ?? 'Не назначен'}</p>
             <div className="supplier-dialog-controls">
-              <SupplierChoice label="Основной поставщик" value={primary} onChange={setPrimary} options={suppliers} disabled={saving} />
-              <Button disabled={saving || !primary || primary === currentPrimary} onClick={() => void changePrimary(primary)}>
+              <SupplierChoice label="Основной поставщик" value={primary} onChange={setPrimary} options={suppliers} disabled={saving || readOnly} />
+              <Button disabled={saving || readOnly || !primary || primary === currentPrimary} onClick={() => void changePrimary(primary)}>
                 Сделать основным
               </Button>
             </div>
             {currentPrimary && (
               <>
                 <p>При замене прежний основной останется дополнительным.</p>
-                <Button className="secondary" disabled={saving} onClick={() => { onDismissError(); setConfirmClear(true); }}>
+                <Button className="secondary" disabled={saving || readOnly} onClick={() => { onDismissError(); setConfirmClear(true); }}>
                   Снять основного
                 </Button>
               </>
@@ -117,7 +119,7 @@ export function ProductSupplierDialog({
                     <Button
                       className="secondary"
                       aria-label={`Удалить ${supplier}`}
-                      disabled={saving}
+                      disabled={saving || readOnly}
                       onClick={() => void onSave(
                         { kind: 'remove-additional', skuCode: product.code, supplier },
                         'Дополнительная связь удалена.',
@@ -137,11 +139,11 @@ export function ProductSupplierDialog({
                 value={additional}
                 onChange={setAdditional}
                 options={extraChoices}
-                disabled={saving || !extraChoices.length}
+                disabled={saving || readOnly || !extraChoices.length}
               />
               <Button
                 className="secondary"
-                disabled={saving || !extraChoices.includes(additional)}
+                disabled={saving || readOnly || !extraChoices.includes(additional)}
                 onClick={async () => {
                   if (await onSave(
                     { kind: 'add-additional', skuCode: product.code, supplier: additional },
@@ -163,8 +165,8 @@ export function ProductSupplierDialog({
           onClose={closeConfirmation}
           actions={
             <>
-              <Button className="secondary" disabled={saving} onClick={closeConfirmation}>Отмена</Button>
-              <Button disabled={saving} onClick={() => void changePrimary(null)}>Снять</Button>
+              <Button className="secondary" disabled={saving || readOnly} onClick={closeConfirmation}>Отмена</Button>
+              <Button disabled={saving || readOnly} onClick={() => void changePrimary(null)}>Снять</Button>
             </>
           }
         >
