@@ -13,7 +13,10 @@ import { Dialog } from '../../components/Dialog';
 import { Alert, Button, SearchInput } from '../../components/ui';
 import { VirtualTable } from '../../components/VirtualTable';
 import { save } from '../../export/download';
-export function WorkspaceHistoryPage({ onReconcile }: { onReconcile?: (sourceId: string) => void } = {}) {
+export function WorkspaceHistoryPage({ onReconcile, hasInvoiceDraft = false }: {
+  onReconcile?: (sourceId: string) => void;
+  hasInvoiceDraft?: boolean;
+} = {}) {
   const [query, setQuery] = useState('');
   const { state, set, restore } = useStore();
   const [rows, setRows] = useState<WorkspaceMetadata[]>([]),
@@ -218,6 +221,9 @@ export function WorkspaceHistoryPage({ onReconcile }: { onReconcile?: (sourceId:
             <li><strong>Обновится.</strong> Заказы сформируются по актуальному справочнику и ценам MIN/MAX выбранного снимка.</li>
             <li><strong>Останется в истории.</strong> Текущий сеанс будет доступен для восстановления.</li>
           </ul>
+          {hasInvoiceDraft && <Alert tone="warning">
+            При восстановлении пропадёт несохранённый черновик сверки, включая добавленные счета и ручные правки.
+          </Alert>}
           {error && <Alert tone="danger">{error}</Alert>}
         </Dialog>
       )}

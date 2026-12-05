@@ -1198,3 +1198,195 @@ test('asks before replacing a changed sheet selection with the saved bundle', as
   await expect(addon).not.toBeChecked();
   await expect(page.getByText('Сеанс сохранён в AppBox',{exact:true})).toBeVisible();
 });
+
+test('keeps archived invoices with their own order during a delayed reopening', async ({page}) => {
+  const state = {...initial()};
+  state.minMax = {...state.minMax!,
+    branches: [...state.minMax!.branches, 'Получатель 2'],
+    branchStocks: [...state.minMax!.branchStocks, {skuCode:'SKU1',branch:'Получатель 2',stock:10,min:20,max:60}],
+  };
+  state.rebalance = {...state.rebalance, registry:[
+    ...state.rebalance.registry,{id:'b3',name:'Получатель 2',aliases:[],active:true},
+  ]};
+  const source = derive(state).projection.orders.find(order=>order.branch==='Получатель')!;
+  expect(derive(state).projection.orders).toHaveLength(2);
+  state.reviewedOrderIds = derive(state).projection.orders.map(({id})=>id);
+  const backend = await boot(page,state);
+  const file = archivedFile('только-первый.xlsx',[['SKU1','A1','Товар для перемещения',30]]);
+  const id = source.id;
+  const record: InvoiceHistoryRecord = {
+    ...auditConfirmed(state,[file]), id: historyOrderKey(state.workspaceId,[id]),orderIds:[id],
+    revisions: [{kind:'closed',at:checkedAt,supplier:{name:supplier,inn:'123456789012'},documents:[file],
+      orders:[{id,branch:'Получатель',exportedAt:null,positions:[{
+        key:JSON.stringify([id,invoiceOrderRowId('SKU1','шт')]),
+        skuCode:'SKU1',article:'A1',name:'Товар для перемещения',unit:'шт',
+        requested:50,invoiced:30,outcome:'partial',reason:'closed',refusalAt:checkedAt,stockStatus:'BELOW_MIN',
+      }]}],
+    }],
+  };
+  await backend.publishHistory([record]);
+  await goTo(page,'Счета');
+  const first = page.getByRole('checkbox',{name:`Выбрать заказ ${supplier} — Получатель`,exact:true});
+  const second = page.getByRole('checkbox',{name:`Выбрать заказ ${supplier} — Получатель 2`,exact:true});
+  await first.check();
+  let release!: () => void;
+  let entered!: () => void;
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  const began = new Promise<void>(resolve => { entered = resolve; });
+  backend.beforeInvoice(async () => { entered(); await paused; });
+  await page.getByRole('button',{name:'Переоткрыть сверку',exact:true}).click();
+  await began;
+  await second.check();
+  await first.uncheck();
+  await expect(second).toBeChecked();
+  release();
+  await expect(page.getByText('Сеанс сохранён в AppBox',{exact:true})).toBeVisible();
+  await expect(first).not.toBeChecked();
+  await expect(second).toBeChecked();
+  await expect(page.getByText('только-первый.xlsx',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Сравнить',exact:true})).toBeDisabled();
+  const finalHistory = await readPayload<InvoiceHistoryRecord[]>({read:backend.read},'invoices');
+  expect(finalHistory.value?.map(item=>[item.orderIds,item.revisions.at(-1)?.kind])).toEqual([[[id],'reopened']]);
+
+  await first.check();
+  await second.uncheck();
+  await page.getByRole('button',{name:'Загрузить сохранённые счета',exact:true}).click();
+  await expect(page.getByText('только-первый.xlsx',{exact:true})).toBeVisible();
+  await second.click();
+  const confirmation = page.getByRole('dialog',{name:'Удалить счета из черновика?'});
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole('button',{name:'Отмена',exact:true}).click();
+  await expect(first).toBeChecked();
+  await expect(second).not.toBeChecked();
+  await expect(page.getByText('только-первый.xlsx',{exact:true})).toBeVisible();
+  await second.click();
+  await confirmation.getByRole('button',{name:'Изменить выбор',exact:true}).click();
+  await first.uncheck();
+  await expect(page.getByText('только-первый.xlsx',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Сравнить',exact:true})).toBeDisabled();
+});
+
+test('respects the order drawer basis when reopening a comparison', async ({page}) => {
+  const state = initial(), order = derive(state).projection.orders[0]!;
+  state.exportedOrders = [{...order,exportedAt:checkedAt,totalQty:20,totalAmount:2000,
+    lines:order.lines.map(line=>({...line,orderQty:20,amount:2000})),
+  }];
+  await boot(page,state);
+  const open = async () => {
+    await goTo(page,'Заказы');
+    await page.locator('.order-cell').first().click();
+    const drawer = page.getByRole('dialog',{name:'Состав заказа'});
+    await expect(drawer.getByText('По последней выгрузке',{exact:true})).toBeVisible();
+    await drawer.getByRole('button',{name:'Сверить счёт',exact:true}).click();
+  };
+  const basis = page.locator('label').filter({hasText:'Версия заказов'}).locator('select');
+  await open();
+  await expect(basis).toHaveValue('preferred');
+  await expect(page.getByRole('cell',{name:'2 000,00 ₽',exact:true})).toBeVisible();
+  await basis.selectOption('current');
+  await expect(page.getByRole('cell',{name:'5 000,00 ₽',exact:true})).toBeVisible();
+  await open();
+  await expect(basis).toHaveValue('preferred');
+  await expect(page.getByRole('cell',{name:'2 000,00 ₽',exact:true})).toBeVisible();
+
+  await basis.selectOption('current');
+  await page.getByLabel('Файл счёта поставщика').setInputFiles(book('черновик.xlsx', [
+    ['Код 1С','Артикул','Наименование','Количество','Ед.','Цена','Сумма'],
+    ['SKU1','A1','Товар для перемещения',20,'шт',100,2000],
+  ]));
+  await expect(page.getByText('черновик.xlsx',{exact:true})).toBeVisible();
+  await open();
+  const confirmation = page.getByRole('dialog',{name:'Сменить версию заказов?'});
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole('button',{name:'Остаться',exact:true}).click();
+  await page.getByRole('dialog',{name:'Состав заказа'}).getByRole('button',{name:'Закрыть',exact:true}).click();
+  await goTo(page,'Счета');
+  await expect(basis).toHaveValue('current');
+  await expect(page.getByText('черновик.xlsx',{exact:true})).toBeVisible();
+  await open();
+  await confirmation.getByRole('button',{name:'Сменить версию',exact:true}).click();
+  await expect(basis).toHaveValue('preferred');
+  await expect(page.getByText('черновик.xlsx',{exact:true})).toHaveCount(0);
+});
+
+test('warns about the invoice draft before restoring a previous session', async ({page}) => {
+  await page.goto(entry);
+  const uploadWeek = (name:string,stock:number) => page.getByLabel('Выбрать файл Отчёт MIN/MAX').setInputFiles(book(name, [
+    ['Код','Артикул','Номенклатура','Количество','Минимальный остаток','Максимальный остаток','Цена'],
+    ['SKU1','A1','Товар для перемещения',null,null,null,100],
+    [null,null,'Получатель',stock,20,60,null],
+  ]));
+  await uploadWeek('прошлая-неделя.xlsx',10);
+  await page.getByLabel('Выбрать файл Отчёт поставщиков').setInputFiles(book('поставщики.xlsx', [
+    ['Контрагент','Код','Номенклатура','Количество','Стоимость','Ед. изм.'],
+    [supplier,'SKU1','Товар для перемещения',1,100,'шт'],
+  ]));
+  await page.getByRole('button',{name:'Перейти к потребности',exact:true}).click();
+  await goTo(page,'Обновить MIN/MAX');
+  await uploadWeek('новая-неделя.xlsx',11);
+  await expect(page.getByText('новая-неделя.xlsx',{exact:true}).first()).toBeVisible();
+  await page.getByRole('button',{name:'Перейти к потребности',exact:true}).click();
+  await goTo(page,'Заказы');
+  await page.locator('.order-cell').first().click();
+  await page.getByRole('switch',{name:'Заказ проверен',exact:true}).click();
+  await page.getByRole('button',{name:'Сверить счёт',exact:true}).click();
+  await page.getByLabel('Файл счёта поставщика').setInputFiles(book('черновик-новой-недели.xlsx',[
+    ['Код 1С','Артикул','Наименование','Количество','Ед.','Цена','Сумма'],
+    ['SKU1','A1','Товар для перемещения',20,'шт',100,2000],
+  ]));
+  await expect(page.getByText('Черновик сверки не сохранён',{exact:true})).toBeVisible();
+  await goTo(page,'Заказы');
+  await goTo(page,'Счета');
+  await expect(page.getByText('черновик-новой-недели.xlsx',{exact:true})).toBeVisible();
+  await goTo(page,'История сеансов');
+  const restore = page.getByRole('row').filter({hasText:'прошлая-неделя.xlsx'}).last()
+    .getByRole('button',{name:'Восстановить',exact:true});
+  await restore.click();
+  const dialog = page.getByRole('dialog',{name:'Восстановить сохранённый сеанс?'});
+  await expect(dialog).toContainText(/черновик сверки/i);
+  await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
+  await goTo(page,'Счета');
+  await expect(page.getByText('черновик-новой-недели.xlsx',{exact:true})).toBeVisible();
+  await goTo(page,'История сеансов');
+  await restore.click();
+  await dialog.getByRole('button',{name:'Восстановить копию',exact:true}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await goTo(page,'Счета');
+  await expect(page.getByText('черновик-новой-недели.xlsx',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Черновик сверки не сохранён',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('прошлая-неделя.xlsx',{exact:true}).first()).toBeVisible();
+});
+
+test('protects unsaved transfer quantities in AppBox and on browser reload', async ({page}) => {
+  await observeHostDraft(page);
+  await boot(page,initial());
+  const open = async () => {
+    await goTo(page,'Перемещения');
+    await page.getByRole('tab',{name:'Результаты',exact:true}).click();
+    await page.getByRole('button',{name:/Открыть перемещение/}).first().click();
+  };
+  await open();
+  const drawer = page.getByRole('dialog',{name:'Состав перемещения'});
+  const qty = drawer.getByRole('spinbutton',{name:'Количество SKU1',exact:true});
+  const original = await qty.inputValue();
+  const draft = String(Number(original)-1);
+  await qty.fill(draft);
+  await expect(drawer.getByText('Сохраните или отмените правки количества.',{exact:true})).toBeVisible();
+  await drawer.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
+  const discard = page.getByRole('dialog',{name:'Закрыть карточку без сохранения?'});
+  await expect(discard).toBeVisible();
+  await discard.getByRole('button',{name:'Продолжить редактирование',exact:true}).click();
+  await expect(qty).toHaveValue(draft);
+  const willWarnOnReload = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event('beforeunload',{cancelable:true})),
+  );
+  expect(await willWarnOnReload()).toBe(true);
+  await expect(page.locator('html')).toHaveAttribute('data-invoice-draft','true');
+  await qty.press('Enter');
+  await expect(drawer.getByText('Сохраните или отмените правки количества.',{exact:true})).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-invoice-draft','false');
+  expect(await willWarnOnReload()).toBe(false);
+  await page.reload();
+  await open();
+  await expect(qty).toHaveValue(draft);
+});

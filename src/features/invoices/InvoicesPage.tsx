@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { InvoiceSourceChangedError, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
+import { useBeforeUnloadWarning } from '../../app/useBeforeUnloadWarning';
 import { BrandIcon } from '../../components/BrandIcon';
 import { Dialog } from '../../components/Dialog';
 import { VirtualTable, type VirtualColumn } from '../../components/VirtualTable';
@@ -94,6 +95,7 @@ const stockKey = (branch: string, skuCode: string) => JSON.stringify([normalizeK
 export type InvoiceDraftSelection = {
   sourceId: string;
   orderIds: readonly string[];
+  basis: InvoiceOrderBasis;
   comparing: boolean;
   hasFiles: boolean;
   hasUnsavedFiles: boolean;
@@ -306,6 +308,7 @@ export function InvoicesPage({
   useEffect(() => {
     if (!resume || sourceId !== resume.sourceId || loading || reading) return;
     setResume(null);
+    if (resume.id !== historyId) return;
     if (!completeSelection) {
       setActionError('Исходный состав заказа недоступен. Сохранённые счета и итоги можно скачать из истории.');
       return;
@@ -326,7 +329,7 @@ export function InvoicesPage({
     setLoadedHistory(loadedHistoryFiles(resume, archivedFiles));
     setActionError(archivedFiles.some(({ status }) => status === 'failed')
       ? 'Не удалось открыть сохранённые счета. Скачайте их из истории и загрузите полный комплект вручную.' : '');
-  }, [resume, sourceId, loading, reading, completeSelection]);
+  }, [resume, sourceId, historyId, loading, reading, completeSelection]);
 
   useLayoutEffect(() => {
     if (!visibleComparison || !focusResult.current) return;
@@ -334,11 +337,11 @@ export function InvoicesPage({
     resultHeading.current?.focus({ preventScroll: true });
     resultHeading.current?.scrollIntoView?.({ block: 'start' });
   }, [visibleComparison]);
-  const latest = useRef({ context, scope, activeClosing });
+  const latest = useRef({ context, scope, historyId, activeClosing });
   useLayoutEffect(() => {
     if (latest.current.context !== context) discardFile();
-    latest.current = { context, scope, activeClosing };
-  }, [context, scope, activeClosing]);
+    latest.current = { context, scope, historyId, activeClosing };
+  }, [context, scope, historyId, activeClosing]);
   useLayoutEffect(() => {
     if (comparison && comparison.scope !== scope && !waitingForComparisonOrders)
       setInvalidated(true);
@@ -356,22 +359,13 @@ export function InvoicesPage({
     [...loadedHistory.files].some(([id, selection]) => fileSelections.get(id) !== selection);
   const hasUnsavedFiles = reading || archivedFilesEdited ||
     files.some(({ id }) => !loadedHistory?.files.has(id));
-  const warnOnReload = hasEdits || hasUnsavedFiles;
-  useEffect(() => {
-    if (!warnOnReload) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [warnOnReload]);
+  useBeforeUnloadWarning(hasEdits || hasUnsavedFiles);
 
   useLayoutEffect(() => {
     onDraftSelection?.({
-      sourceId, orderIds: selectedIds, comparing: view === 'compare', hasFiles: reading || files.length > 0, hasUnsavedFiles,
+      sourceId, orderIds: selectedIds, basis, comparing: view === 'compare', hasFiles: reading || files.length > 0, hasUnsavedFiles,
     });
-  }, [sourceId, selectedIds, view, reading, files.length, hasUnsavedFiles, onDraftSelection]);
+  }, [sourceId, selectedIds, basis, view, reading, files.length, hasUnsavedFiles, onDraftSelection]);
   useLayoutEffect(() => () => onDraftSelection?.(null), [onDraftSelection]);
 
   const normalizedOrderQuery = orderQuery.trim().toLocaleLowerCase('ru-RU');
@@ -438,13 +432,15 @@ export function InvoicesPage({
   function changeSelection(ids: string[], clear = false) {
     if (!clear && ids.length === selectedSet.size && ids.every((id) => selectedSet.has(id))) return;
     const removesOrders = ids.length === 0;
-    (removesOrders ? discardInvoiceDraft : withConfirmation)(
+    const discardsFiles = removesOrders || loadedHistory !== null;
+    (discardsFiles ? discardInvoiceDraft : withConfirmation)(
       removesOrders ? 'Выбранные заказы, счета и ручные правки будут удалены из черновика.'
+        : discardsFiles ? 'При изменении состава заказов счета и ручные правки этого комплекта будут удалены из черновика.'
         : 'Изменение состава заказов сбросит результат сверки и ручные правки корректировки.',
       clear ? 'Очистить сверку' : removesOrders ? 'Снять выбор' : 'Изменить выбор',
       () => {
         resetComparison();
-        if (ids.length === 0) discardFile();
+        if (discardsFiles) discardFile();
         setSelectedIds(ids);
       },
     );
@@ -721,10 +717,12 @@ export function InvoicesPage({
         ...activeRecord, revisions: [...activeRecord.revisions, { kind: 'reopened', at }],
       };
       setRecords(await appendInvoiceHistory(record, activeRecord.revisions.length));
+      if (latest.current.historyId !== record.id) return;
       if (pendingArchivedFiles && !archivedFilesEdited && !hasEdits) setResume(record);
       setHistoryNotice('Сверка переоткрыта. Проверьте весь комплект и сохраните новый итог.');
     } catch (failure) {
-      setActionError(failure instanceof Error ? failure.message : 'Не удалось переоткрыть сверку.');
+      if (latest.current.historyId === activeRecord.id)
+        setActionError(failure instanceof Error ? failure.message : 'Не удалось переоткрыть сверку.');
       void refreshHistory();
     } finally {
       setHistoryBusy(false);

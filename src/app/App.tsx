@@ -57,7 +57,7 @@ export function App() {
     workspaceId: string; sourceId?: string | undefined; orderIds?: string[] | undefined; sequence: number;
   } | null>(null);
   const [invoiceExit, setInvoiceExit] = useState<{
-    run: () => void; replacesSource: boolean;
+    run: () => void; kind: 'source' | 'basis' | 'leave';
   } | null>(null);
   const invoiceDirty = useRef(false);
   const invoiceSelection = useRef<InvoiceDraftSelection | null>(null);
@@ -339,7 +339,7 @@ export function App() {
   const protectedInvoiceDraft = () => invoiceDirty.current || Boolean(invoiceSelection.current?.hasFiles);
   const leaveInvoice = (navigate: () => void) => {
     if (state.page === 'invoices' && protectedInvoiceDraft()) {
-      setInvoiceExit({ run: navigate, replacesSource: false });
+      setInvoiceExit({ run: navigate, kind: 'leave' });
     } else {
       navigate();
     }
@@ -364,9 +364,10 @@ export function App() {
   const activeInvoice = invoiceContext?.workspaceId === state.workspaceId ? invoiceContext : null;
   const openInvoiceSource = (sourceId?: string, orderIds?: string[]) => {
     const selection = invoiceSelection.current;
-    if (activeInvoice && selection?.comparing && orderIds?.length &&
+    const sameOrders = activeInvoice && selection?.comparing && orderIds?.length &&
         selection.sourceId === (sourceId ?? state.workspaceId) &&
-        selection.orderIds.length === orderIds.length && orderIds.every((id) => selection.orderIds.includes(id))) {
+        selection.orderIds.length === orderIds.length && orderIds.every((id) => selection.orderIds.includes(id));
+    if (sameOrders && selection?.basis === 'preferred') {
       set({ page: 'invoices' });
       return;
     }
@@ -376,13 +377,13 @@ export function App() {
       }));
       set({ page: 'invoices' });
     };
-    if (protectedInvoiceDraft()) setInvoiceExit({ run: open, replacesSource: true });
+    if (protectedInvoiceDraft()) setInvoiceExit({ run: open, kind: sameOrders ? 'basis' : 'source' });
     else open();
   };
   const refreshSession = () => {
     const reload = () => setRetry((n) => n + 1);
     if (protectedInvoiceDraft()) {
-      setInvoiceExit({ run: reload, replacesSource: true });
+      setInvoiceExit({ run: reload, kind: 'source' });
     } else reload();
   };
   const report = state.rawImports.minMax;
@@ -552,7 +553,7 @@ export function App() {
                 saving={pending > 0 || Boolean(posting)}
                 onDownloadReport={report ? downloadMinMax : undefined}
               />
-            ) : <WorkspaceHistoryPage onReconcile={openInvoiceSource} />
+            ) : <WorkspaceHistoryPage onReconcile={openInvoiceSource} hasInvoiceDraft={hasInvoiceDraft} />
           ) : state.page === 'import' ? (
             <ImportPage />
           ) : state.page === 'all' ? (
@@ -590,7 +591,8 @@ export function App() {
 
         {invoiceExit && (
           <Dialog
-            title={invoiceExit.replacesSource ? 'Открыть другой источник сверки?' : 'Выйти из сверки счёта?'}
+            title={invoiceExit.kind === 'source' ? 'Открыть другой источник сверки?'
+              : invoiceExit.kind === 'basis' ? 'Сменить версию заказов?' : 'Выйти из сверки счёта?'}
             onClose={() => setInvoiceExit(null)}
             actions={
               <>
@@ -599,14 +601,17 @@ export function App() {
                   setInvoiceExit(null);
                   invoiceExit.run();
                 }}>
-                  {invoiceExit.replacesSource ? 'Открыть источник' : 'Выйти из сверки'}
+                  {invoiceExit.kind === 'source' ? 'Открыть источник'
+                    : invoiceExit.kind === 'basis' ? 'Сменить версию' : 'Выйти из сверки'}
                 </Button>
               </>
             }
           >
-            <p>{invoiceExit.replacesSource
+            <p>{invoiceExit.kind === 'source'
               ? 'Новый источник заменит выбранные заказы, счета и ручные правки в черновике.'
-              : 'Черновик сверки сохранится в открытом приложении до смены рабочего сеанса или источника сверки.'}</p>
+              : invoiceExit.kind === 'basis'
+                ? 'Сверка откроется по последней выгрузке, если она есть. Счета и ручные правки текущего черновика будут сброшены.'
+                : 'Черновик сверки сохранится в открытом приложении до смены рабочего сеанса или источника сверки.'}</p>
           </Dialog>
         )}
         {state.toast && <AppToast message={state.toast} />}
