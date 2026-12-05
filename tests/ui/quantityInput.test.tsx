@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { QuantityInput } from '../../src/components/QuantityInput';
+import { AppBoxQuantityInput } from '../../src/components/AppBoxQuantityInput';
+import { createQuantityEditor } from '../../src/appbox/quantityEditor';
 import { WorkspaceConflictError } from '../../src/domain/workspace';
 it('preserves fast typing while earlier durable quantity writes are pending', async () => {
   const pending: (() => void)[] = [],
@@ -59,4 +61,24 @@ it('shows the saved quantity when the field is locked after a conflicting edit',
   view.rerender(<QuantityInput aria-label="Количество" value={35} onCommit={save} />);
   expect(field).toHaveValue(40);
   expect(save).toHaveBeenCalledOnce();
+});
+
+it('releases an unfinished threshold on leaving its page and retains the draft for recovery', async () => {
+  const address = { kind: 'order-minimum' } as const;
+  let busy = false;
+  const begin = async () => {
+    if (busy) throw Object.assign(new Error('Поле редактируется'), { code: 'FIELD_BUSY' });
+    busy = true;
+    return { value: 100, save: async (value: number) => value, cancel: async () => { busy = false; } };
+  };
+  const editor = createQuantityEditor(begin, () => {});
+  const current = render(<AppBoxQuantityInput address={address} editor={editor} busy={false} value={100} aria-label="Порог" />);
+  await act(async () => fireEvent.click(screen.getByLabelText('Порог')));
+  fireEvent.change(screen.getByLabelText('Порог'), { target: { value: '150' } });
+  current.unmount();
+  const peer = createQuantityEditor(begin, () => {});
+  await peer.open(address, 100);
+  expect(peer.get(address)).toMatchObject({ phase: 'editing', text: '100' });
+  expect(editor.get(address)).toMatchObject({ phase: 'lost', text: '150' });
+  peer.cancel(address);
 });

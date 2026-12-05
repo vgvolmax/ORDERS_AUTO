@@ -1,4 +1,4 @@
-import { useId, useState, useSyncExternalStore, type InputHTMLAttributes } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore, type InputHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import type { QuantityAddress } from '../appbox/editableCells';
 import type { QuantityEditor } from '../appbox/quantityEditor';
@@ -19,6 +19,10 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
   const [pointer, setPointer] = useState<{ left: number; top: number }>();
   const [justBlocked, setJustBlocked] = useState(false);
   const draft = useSyncExternalStore(editor.subscribe, () => editor.get(address));
+  const setting = address.kind === 'order-minimum' || address.kind === 'transfer-minimum' ? address.kind : null;
+  useEffect(() => {
+    if (setting) return () => editor.detach({ kind: setting });
+  }, [editor, setting]);
   const blocked = !draft && (busy || justBlocked);
   const phase = draft?.phase;
   const validation = phase === 'editing' && draft ? validate?.(draft.text) ||

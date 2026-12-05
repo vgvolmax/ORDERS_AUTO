@@ -8,11 +8,13 @@ export type QuantityDraft = {
   error?: string;
 };
 
+type Entry = { draft: QuantityDraft; edit?: QuantityEdit; detached?: boolean };
+
 export function createQuantityEditor(
   begin: (address: QuantityAddress, onLost: (error: Error) => void) => Promise<QuantityEdit>,
   setDraft: (id: string, discard?: () => void) => void,
 ) {
-  const drafts = new Map<string, { draft: QuantityDraft; edit?: QuantityEdit }>();
+  const drafts = new Map<string, Entry>();
   const listeners = new Set<() => void>();
   const publish = () => listeners.forEach(listener => listener());
   const get = (address: QuantityAddress) => drafts.get(quantityKey(address))?.draft;
@@ -27,6 +29,22 @@ export function createQuantityEditor(
     void entry.edit?.cancel().catch(() => undefined);
     publish();
   }
+  function detach(address: QuantityAddress) {
+    const entry = drafts.get(quantityKey(address));
+    if (!entry || entry.draft.phase === 'lost') return;
+    if (entry.draft.phase === 'saving') {
+      entry.detached = true;
+      return;
+    }
+    if (entry.draft.text === String(entry.draft.value)) {
+      cancel(address);
+      return;
+    }
+    void entry.edit?.cancel().catch(() => undefined);
+    delete entry.edit;
+    entry.draft = { ...entry.draft, phase: 'lost', error: 'Правка прервана. Откройте поле заново.' };
+    publish();
+  }
   return {
     get,
     hasDirty: () => [...drafts.values()].some(entry => entry.draft.text !== String(entry.draft.value)),
@@ -36,7 +54,7 @@ export function createQuantityEditor(
     },
     async open(address: QuantityAddress, oldValue: number) {
       const key = quantityKey(address);
-      const entry: { draft: QuantityDraft; edit?: QuantityEdit } = {
+      const entry: Entry = {
         draft: { phase: 'opening', value: oldValue, text: String(oldValue) },
       };
       if (drafts.has(key)) return;
@@ -85,11 +103,14 @@ export function createQuantityEditor(
         setDraft(key);
       } catch (error) {
         const lost = ['LEASE_LOST', 'RECORD_CHANGED', 'FIELD_REVISION_CHANGED'].includes(String(documentErrorCode(error)));
+        if (lost) void entry.edit.cancel().catch(() => undefined);
         entry.draft = { ...entry.draft, phase: lost ? 'lost' : 'editing', error: errorMessage(error) };
+        if (entry.detached && !lost) detach(address);
       }
       publish();
     },
     cancel,
+    detach,
   };
 }
 

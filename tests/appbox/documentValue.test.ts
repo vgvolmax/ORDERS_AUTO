@@ -111,6 +111,9 @@ function memoryDocument(id = 'doc', addressable = false) {
       await state.fail?.(input, 'after');
       return outcome;
     },
+    async editField({ token }) {
+      if (![...leases.values()].includes(token)) throw problem(409, 'LEASE_LOST');
+    },
     async beginEdit({ collection, recordId, generation }) {
       if (state.role === 'view') throw problem(403, 'FORBIDDEN');
       const saved = collectionRows(collection).get(recordId);
@@ -133,7 +136,7 @@ function memoryDocument(id = 'doc', addressable = false) {
         }
       }
       return {
-        record,
+        record, token,
         get pending() { return Boolean(pending); },
         async save(value) {
           pending = {
@@ -172,7 +175,8 @@ function memoryDocument(id = 'doc', addressable = false) {
         fieldRevisions: { payload: revision },
       });
   }
-  return { api: control, commands, reads, state, seed, collectionRows, change: () => { revision++; } };
+  return { api: control, commands, reads, state, seed, collectionRows, change: () => { revision++; },
+    expire(collection: Collection, recordId: string) { leases.delete(leaseKey(collection, recordId)); } };
 }
 
 const report = {
@@ -874,4 +878,247 @@ test('retains the confirmed invoice blocks when a lost reply outlives the source
   });
   expect(dropped).toBe(false);
   expect((await readPayload(doc.api, 'invoices')).value).toEqual(next);
+});
+
+test('saves another order quantity while the first is waiting for its AppBox receipt', async () => {
+  const doc = memoryDocument('audit-doc', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  const secondSku = { ...state.minMax!.skus[0]!, code: 'SKU2' };
+  state.minMax!.skus.push(secondSku);
+  state.minMax!.branchStocks.push(...state.minMax!.branchStocks.map(row => ({ ...row, skuCode: 'SKU2' })));
+  state.suppliers!.history.push({ ...state.suppliers!.history[0]!, skuCode: 'SKU2' });
+  state.supplierAssignments = [...state.supplierAssignments!, { ...state.supplierAssignments![0]!, skuCode: 'SKU2' }];
+  const catalog = createSupplierCatalog(state);
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog, catalogSource: null }));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  await Promise.all([a.loadSession(), b.loadSession()]);
+  const first = await a.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  const second = await b.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU2' }, () => {});
+  let dropped = 0;
+  doc.state.fail = (input, phase) => {
+    if (phase === 'before' && input.kind === 'update' && input.recordId !== payloadHeaderId && dropped < 2) {
+      dropped++;
+      throw problem(503, 'NETWORK_UNKNOWN');
+    }
+  };
+  const waiting = new Promise<void>(resolve => {
+    const stop = a.saves.subscribe(() => { if (a.saves.needsCheck()) { stop(); resolve(); } });
+  });
+  const saving = first.save(12);
+  try {
+    await waiting;
+    await expect(second.save(18)).resolves.toBe(18);
+    expect(a.saves.needsCheck()).toBe(true);
+  } finally {
+    await a.saves.check();
+    await saving;
+  }
+  const stored = (await a.load()).workspace!;
+  expect(stored.data.edits.map(edit => edit.qty).sort()).toEqual([12, 18]);
+});
+
+
+test('opens an order cell only after publication of the session snapshot has finished', async () => {
+  const doc = memoryDocument('snapshot', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  const address: QuantityAddress = { kind: 'order', branch: 'Получатель', skuCode: 'SKU1' };
+  state.edits = [{ branch: 'Получатель', skuCode: 'SKU1', qty: 15 }];
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const publisher = new OrdersDocument(doc.api);
+  const colleague = new OrdersDocument(doc.api);
+  const [opened] = await Promise.all([publisher.loadSession(), colleague.loadSession()]);
+  let release!: () => void;
+  let staged!: () => void;
+  const ready = new Promise<void>(resolve => { staged = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update' && input.recordId === payloadHeaderId) {
+      staged();
+      await gate;
+    }
+  };
+  const workspace = opened.workspace!;
+  const publishing = publisher.save({ ...workspace, revision: 2, data: { ...workspace.data,
+    edits: [{ branch: 'Получатель', skuCode: 'SKU1', qty: 20 }] } }, 1, []);
+  try {
+    await ready;
+    await expect(colleague.beginQuantity(address, () => {})).rejects.toMatchObject({ code: 'SESSION_PUBLISHING' });
+    const events = await doc.api.changes!(0);
+    expect(events.busyFields.map(field => field.recordId)).toEqual([payloadHeaderId]);
+  } finally {
+    release();
+    await publishing;
+  }
+  const edit = await colleague.beginQuantity(address, () => {});
+  expect(edit.value).toBe(20);
+  await expect(edit.save(12)).resolves.toBe(12);
+  expect((await publisher.load()).workspace?.data.edits[0]?.qty).toBe(12);
+});
+
+test('persists shared minimums independently and invalidates affected order reviews', async () => {
+  const doc = memoryDocument('shared-thresholds', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.settings = { ...state.settings, minimumOrderAmount: 0 };
+  const orderId = derive(state).projection.orders[0]!.id;
+  state.reviewedOrderIds = [orderId];
+  state.exportedOrderIds = [orderId];
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  await Promise.all([a.loadSession(), b.loadSession()]);
+  const orderThreshold: QuantityAddress = { kind: 'order-minimum' };
+  const transferThreshold: QuantityAddress = { kind: 'transfer-minimum' };
+  const orderEdit = await a.beginQuantity(orderThreshold, () => {});
+  expect(orderEdit.value).toBe(0);
+  await expect(b.beginQuantity(orderThreshold, () => {})).rejects.toMatchObject({ code: 'FIELD_BUSY' });
+  const transferEdit = await b.beginQuantity(transferThreshold, () => {});
+  await Promise.all([orderEdit.save(99_999), transferEdit.save(12_345)]);
+  let snapshot = (await b.load()).workspace!;
+  expect(snapshot.data.settings.minimumOrderAmount).toBe(99_999);
+  expect(snapshot.data.rebalance.config.transferAmountFilter?.threshold).toBe(12_345);
+  expect(snapshot.data.reviewedOrderIds).toEqual([]);
+  expect(snapshot.data.exportedOrderIds).toEqual([]);
+  const undo = await a.beginQuantity(orderThreshold, () => {});
+  await undo.save(0);
+  snapshot = (await b.load()).workspace!;
+  expect(snapshot.data.settings.minimumOrderAmount).toBe(0);
+  expect(snapshot.data.reviewedOrderIds).toEqual([]);
+  expect(snapshot.data.exportedOrderIds).toEqual([]);
+  await b.save({ ...snapshot, revision: 2, data: { ...snapshot.data,
+    settings: { ...snapshot.data.settings, thresholdMode: 'BRANCH_SUPPLIER' } } }, 1, []);
+  const folded = (await a.load()).workspace!;
+  expect(folded.data.settings).toEqual({ minimumOrderAmount: 0, thresholdMode: 'BRANCH_SUPPLIER' });
+  expect(folded.data.rebalance.config.transferAmountFilter?.threshold).toBe(12_345);
+});
+
+async function stockEditingScenario() {
+  const doc = memoryDocument('donor-stock', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.minMax!.branches.push('Другой получатель');
+  state.minMax!.branchStocks.push({ skuCode: 'SKU1', branch: 'Другой получатель', stock: 10, min: 20, max: 60 });
+  state.rebalance.registry.push({ id: 'b3', name: 'Другой получатель', aliases: [], active: true });
+  const proposal = createProposal(state);
+  const route = proposal.transfers[0]!;
+  state.rebalance.proposal = { ...proposal, transfers: [
+    { ...route, fromBranchId: 'b1', toBranchId: 'b2', sourceLineId: 'first', qty: 10 },
+    { ...route, fromBranchId: 'b1', toBranchId: 'b3', sourceLineId: 'second', qty: 10 },
+  ] };
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  await Promise.all([a.loadSession(), b.loadSession()]);
+  const first = await a.beginQuantity({ kind: 'transfer', runId: proposal.runId, sourceLineId: 'first' }, () => {});
+  const second = await b.beginQuantity({ kind: 'transfer', runId: proposal.runId, sourceLineId: 'second' }, () => {});
+  return { doc, a, b, first, second };
+}
+
+test('serializes competing transfer saves only for the same donor and SKU', async () => {
+  const { doc, a, first, second } = await stockEditingScenario();
+  let notify!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>(resolve => { notify = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update') {
+      notify();
+      await gate;
+    }
+  };
+  const saving = first.save(60);
+  try {
+    await arrived;
+    await expect(second.save(60)).rejects.toThrow('с тем же запасом');
+  } finally {
+    release();
+    await saving;
+  }
+  await expect(second.save(60)).rejects.toMatchObject({ code: 'TRANSFER_STOCK_RESERVED' });
+  await expect(second.save(35)).resolves.toBe(35);
+  const transfers = (await a.load()).workspace?.data.rebalance.proposal?.transfers;
+  expect(transfers?.map(row => row.qty)).toEqual([60, 35]);
+});
+
+test('rejects a late quantity command after the donor lease expires and a colleague saves', async () => {
+  const { doc, a, first, second } = await stockEditingScenario();
+  let donorRecordId: string | undefined;
+  let notify!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>(resolve => { notify = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase !== 'before' || input.kind !== 'update' || donorRecordId) return;
+    donorRecordId = [...doc.collectionRows('work').values()].find(row =>
+      row.values.payload.includes('"kind":"transfer-stock"'))!.id;
+    notify();
+    await gate;
+  };
+  const delayed = first.save(60);
+  try {
+    await arrived;
+    doc.expire('work', donorRecordId!);
+    await expect(second.save(60)).resolves.toBe(60);
+  } finally {
+    release();
+  }
+  await expect(delayed).rejects.toMatchObject({ code: 'LEASE_LOST' });
+  const quantities = (await a.load()).workspace?.data.rebalance.proposal?.transfers.map(row => row.qty);
+  expect(quantities).toEqual([10, 60]);
+});
+
+test('removes sibling order reviews when two independent saves jointly cross the supplier minimum', async () => {
+  const doc = memoryDocument('supplier-minimum', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.minMax!.skus[0]!.referencePrice = 10;
+  state.minMax!.branches = ['А', 'Б'];
+  state.rebalance.registry = ['А', 'Б'].map((name, i) => ({ id: `branch-${i}`, name, active: true, aliases: [] }));
+  state.minMax!.branchStocks = ['А', 'Б'].map(branch => ({ skuCode: 'SKU1', branch, stock: 0, min: 5, max: 6 }));
+  state.suppliers!.history[0]!.weightedUnitCost = 10;
+  state.settings = { minimumOrderAmount: 50, thresholdMode: 'SUPPLIER_TOTAL' };
+  const orders = derive(state).projection.orders;
+  expect(orders.map(order => order.totalAmount)).toEqual([60, 60]);
+  state.reviewedOrderIds = orders.map(order => order.id);
+  state.exportedOrderIds = orders.map(order => order.id);
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  await Promise.all([a.loadSession(), b.loadSession()]);
+  const qty = await a.beginQuantity({ kind: 'order', branch: 'А', skuCode: 'SKU1' }, () => {});
+  const minimum = await b.beginQuantity({ kind: 'order-minimum' }, () => {});
+  let notify!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>(resolve => { notify = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update' && input.recordId.startsWith('00000000-0001-8')) {
+      notify();
+      await gate;
+    }
+  };
+  const saving = qty.save(2);
+  try {
+    await arrived;
+    await expect(minimum.save(100)).resolves.toBe(100);
+  } finally {
+    release();
+    await saving;
+  }
+  let saved = (await a.load()).workspace!;
+  expect(saved.data.reviewedOrderIds).toEqual([]);
+  expect(saved.data.exportedOrderIds).toEqual([]);
+  const undo = await b.beginQuantity({ kind: 'order-minimum' }, () => {});
+  await undo.save(50);
+  saved = (await a.load()).workspace!;
+  expect(saved.data.reviewedOrderIds).toEqual([]);
+  expect(saved.data.exportedOrderIds).toEqual([]);
 });

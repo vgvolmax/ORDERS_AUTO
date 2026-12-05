@@ -24,6 +24,8 @@ export function ThresholdControls({
       <label>
         Минимальная сумма закупки, ₽
         <QuantityInput
+          aria-label="Минимальная сумма закупки, ₽"
+          quantityAddress={{ kind: 'order-minimum' }}
           step={100}
           disabled={disabled}
           value={draft.minimumOrderAmount}
