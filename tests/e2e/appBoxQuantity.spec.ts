@@ -60,8 +60,8 @@ async function pauseWorkUpdate(page: Page, matches: (recordId: string) => boolea
   };
 }
 
-test('real AppBox isolates cell saves, coordinates snapshot publication and protects shared thresholds', async ({ browser, page }) => {
-  test.setTimeout(90000);
+test('real AppBox isolates cell saves and conditions and releases hidden transfer fields', async ({ browser, page }) => {
+  test.setTimeout(120000);
   await login(page, 'owner', 'browser owner password');
   await expect(page.getByRole('region', { name: 'Рабочий стол', exact: true })).toBeVisible();
   const archive = await readFile('dist/ORDERS_AUTO.appbox.zip');
@@ -227,10 +227,35 @@ test('real AppBox isolates cell saves, coordinates snapshot publication and prot
 
     await openOrders(b);
     await b.getByRole('button', { name: /^Все заказы / }).first().click();
+    await neighbor.click();
+    await expect(neighbor).toBeEditable();
+    await neighbor.fill('18');
+    const recipient = (frame: FrameLocator) => frame.getByLabel('Получатель', { exact: true });
+    const conditionSaved = page.waitForResponse(response => {
+      const request = response.request();
+      if (request.method() !== 'POST' || !request.url().endsWith('/working-document')) return false;
+      const body = request.postDataJSON();
+      return body?.method === 'command' && body.input?.kind === 'update' &&
+        body.input?.collection === 'work' && body.input.recordId.startsWith('00000000-0003-8');
+    });
+    await recipient(a).selectOption('BELOW_MAX');
+    expect((await conditionSaved).ok()).toBe(true);
+    await expect(neighbor).toHaveValue('18');
+    await neighbor.press('Enter');
+    await expect(neighbor).not.toBeEditable();
+    await expect(neighbor).toHaveAttribute('aria-busy', 'false');
+    await expect(neighbor).toHaveValue('18');
+
+    await openOrders(a);
+    await a.locator('.order-cell').first().click();
+    await expect(aNeighbor).toHaveValue('18');
+    await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+
     const publishing = await pauseWorkUpdate(page, id => id === payloadHeaderId);
     try {
       const started = publishing.waitForStart();
-      await a.getByRole('checkbox', { name: 'Минимальная сумма SKU в перемещении' }).check();
+      await a.getByRole('button', { name: 'Рассчитать перемещения', exact: true }).click();
       await started;
       await neighbor.click();
       await expect(b.getByRole('alert').filter({ hasText: 'Сеанс сохраняется. Повторите открытие поля.' })).toBeVisible();
@@ -247,6 +272,43 @@ test('real AppBox isolates cell saves, coordinates snapshot publication and prot
     await neighbor.press('Enter');
     await expect(neighbor).toHaveValue('16');
     await expect(neighbor).not.toBeEditable();
+    await expect(neighbor).toHaveAttribute('aria-busy', 'false');
+
+    await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await b.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+    await b.getByRole('tab', { name: 'Условия', exact: true }).click();
+    await expect(recipient(b)).toHaveValue('BELOW_MAX');
+    for (const frame of [a, b]) {
+      await frame.getByRole('tab', { name: 'Результаты', exact: true }).click();
+      await frame.getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' }).click();
+    }
+
+    const transfer = (frame: FrameLocator) => frame.getByLabel('Количество SKU1', { exact: true });
+    const oldQuantity = Number(await transfer(a).inputValue());
+    await transfer(a).click();
+    await expect(transfer(a)).toBeEditable();
+    await transfer(a).fill(String(oldQuantity - 1));
+    await expect(transfer(b)).toHaveClass(/appbox-quantity-busy/);
+    const search = a.getByLabel('Поиск по составу перемещения');
+    await search.fill('НЕТ-ТАКОЙ-СТРОКИ');
+    await expect(transfer(a)).toHaveCount(0);
+    await expect(transfer(b)).not.toHaveClass(/appbox-quantity-busy/);
+    await transfer(b).click();
+    await expect(transfer(b)).toBeEditable();
+    await transfer(b).fill(String(oldQuantity - 2));
+    await transfer(b).press('Enter');
+    await expect(transfer(b)).not.toBeEditable();
+    await expect(transfer(b)).toHaveAttribute('aria-busy', 'false');
+    await expect(transfer(b)).toHaveValue(String(oldQuantity - 2));
+
+    await search.fill('');
+    await expect(transfer(a)).toHaveValue(String(oldQuantity - 1));
+    await expect(transfer(a)).not.toBeEditable();
+    const reopen = transfer(a).locator('..').getByRole('button', { name: 'Открыть заново', exact: true });
+    await reopen.click({ timeout: 5000 });
+    await expect(transfer(a)).toBeEditable();
+    await expect(transfer(a)).toHaveValue(String(oldQuantity - 2));
+    await transfer(a).press('Escape');
   } finally {
     await other.close().catch(() => undefined);
   }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -13,7 +14,9 @@ import {
   StoreContext,
   type AppState,
   type StatePatch,
+  type Store,
 } from '../../src/app/appStore';
+import { createQuantityEditor } from '../../src/appbox/quantityEditor';
 import {
   createProposal,
   prepareAcceptedChange,
@@ -49,7 +52,7 @@ function initialState() {
   state.rebalance.tab = 'results';
   return state;
 }
-function harness(initial = initialState(), failAcceptance = false, saving = false) {
+function harness(initial = initialState(), failAcceptance = false, saving = false, shared?: Store['shared']) {
   let current: AppState = initial;
   function Harness() {
     const [state, update] = useState(initial);
@@ -66,13 +69,45 @@ function harness(initial = initialState(), failAcceptance = false, saving = fals
       set(result);
     };
     return (
-      <StoreContext.Provider value={{ state, set, commit, saving }}>
+      <StoreContext.Provider value={{ state, set, commit, saving, ...(shared && { shared }) }}>
         <RebalancingPage />
       </StoreContext.Provider>
     );
   }
   render(<Harness />);
   return () => current;
+}
+
+function sharedTransfer({ state = initialState(), writeQuantity = async (quantity: number) => quantity } = {}) {
+  const proposal = state.rebalance.proposal!;
+  const address = {
+    kind: 'transfer',
+    runId: proposal.runId,
+    sourceLineId: proposal.transfers.find(line => line.skuCode === 'SKU1' && line.fromBranchId === 'b0')!.sourceLineId,
+  } as const;
+  let value = 15;
+  let locked = false;
+  const begin = async () => {
+    if (locked) throw Object.assign(new Error('Поле редактируется'), { code: 'FIELD_BUSY' });
+    locked = true;
+    return {
+      value,
+      async save(quantity: number) {
+        value = await writeQuantity(quantity);
+        locked = false;
+        return value;
+      },
+      async cancel() { locked = false; },
+    };
+  };
+  const editor = createQuantityEditor(begin, () => {});
+  const peer = createQuantityEditor(begin, () => {});
+  harness(state, false, false, {
+    team: 'Тест', editable: true, catalogReadOnly: false, catalogRevision: null,
+    sourceConnected: false, sourceUnavailable: false, setDraft: () => {}, changeCatalog: async () => {},
+    quantityEditor: editor,
+  });
+  return { peer, address };
 }
 const openRoute = (from = 'Донор А') => {
   const trigger = screen.getByRole('button', {
@@ -328,6 +363,106 @@ it('limits acceptance to the currently visible positions and preserves hidden se
   ).toHaveValue('');
 });
 
+it('releases the quantity during search and reopens from the latest shared value', async () => {
+  const { peer, address } = sharedTransfer();
+  const { drawer } = openRoute();
+  const quantity = () => within(drawer).getByLabelText('Количество SKU1');
+  const search = within(drawer).getByLabelText('Поиск по составу перемещения');
+  const reopen = () => within(drawer).getByRole('button', { name: 'Открыть заново' });
+  await act(async () => fireEvent.click(quantity()));
+  fireEvent.change(quantity(), { target: { value: '16' } });
+
+  fireEvent.change(search, { target: { value: 'PPR-20' } });
+  expect(within(drawer).queryByLabelText('Количество SKU1')).not.toBeInTheDocument();
+  expect(within(drawer).getByText(/Поиском скрыты правки количества: 1/)).toBeVisible();
+  await peer.open(address, 15);
+  expect(peer.get(address)).toMatchObject({ phase: 'editing', text: '15' });
+
+  fireEvent.change(search, { target: { value: '' } });
+  expect(quantity()).toHaveValue('16');
+  expect(quantity()).toHaveAttribute('readonly');
+  await act(async () => fireEvent.click(reopen()));
+  expect(quantity()).toHaveValue('16');
+  expect(quantity()).toHaveAttribute('readonly');
+
+  peer.change(address, '18');
+  await peer.save(address);
+  await act(async () => fireEvent.click(reopen()));
+  expect(quantity()).toHaveValue(18);
+  expect(quantity()).not.toHaveAttribute('readonly');
+  expect(within(drawer).queryByText('Сохраните или отмените правки количества.')).not.toBeInTheDocument();
+});
+
+it('keeps editing a matching quantity that remounts after scrolling and searching', async () => {
+  // jsdom has no layout. Give the real virtualizer a non-empty viewport.
+  const viewport = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(480);
+  try {
+    const { peer, address } = sharedTransfer({ state: manyTransferState(110) });
+    const { drawer } = openRoute();
+    const quantity = () => within(drawer).getByLabelText('Количество SKU1');
+    const virtualInput = quantity();
+    await act(async () => fireEvent.click(virtualInput));
+    fireEvent.change(virtualInput, { target: { value: '16' } });
+
+    fireEvent.scroll(within(drawer).getByLabelText('Прокрутка таблицы'), { target: { scrollTop: 7_000 } });
+    expect(virtualInput).not.toBeInTheDocument();
+    fireEvent.change(within(drawer).getByLabelText('Поиск по составу перемещения'), { target: { value: 'SKU1 A1' } });
+    expect(quantity()).toHaveValue(16);
+    expect(quantity()).not.toHaveAttribute('readonly');
+    await expect(peer.open(address, 15)).resolves.toBe('busy');
+  } finally {
+    viewport.mockRestore();
+  }
+});
+
+it('keeps an in-flight save when the row is filtered out and releases a failed save', async () => {
+  let rejectWrite!: (error: Error) => void;
+  const { peer, address } = sharedTransfer({
+    writeQuantity: () => new Promise((_resolve, reject) => { rejectWrite = reject; }),
+  });
+  const { drawer } = openRoute();
+  const quantity = () => within(drawer).getByLabelText('Количество SKU1');
+  const search = within(drawer).getByLabelText('Поиск по составу перемещения');
+  await act(async () => fireEvent.click(quantity()));
+  fireEvent.change(quantity(), { target: { value: '16' } });
+  fireEvent.keyDown(quantity(), { key: 'Enter' });
+  fireEvent.change(search, { target: { value: 'PPR-20' } });
+
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Закрыть' }));
+  const discard = screen.getByRole('dialog', { name: 'Закрыть карточку без сохранения?' });
+  expect(within(discard).getByRole('button', { name: 'Закрыть без сохранения' })).toBeDisabled();
+  fireEvent.click(within(discard).getByRole('button', { name: 'Продолжить редактирование' }));
+
+  await expect(peer.open(address, 15)).resolves.toBe('busy');
+  await act(async () => rejectWrite(new Error('Количество не сохранено.')));
+  await peer.open(address, 15);
+  expect(peer.get(address)).toMatchObject({ phase: 'editing', text: '15' });
+
+  fireEvent.change(search, { target: { value: '' } });
+  expect(quantity()).toHaveValue('16');
+  expect(quantity()).toHaveAttribute('readonly');
+  fireEvent.keyDown(quantity(), { key: 'Escape' });
+  expect(quantity()).toHaveValue(15);
+  expect(within(drawer).queryByText('Сохраните или отмените правки количества.')).not.toBeInTheDocument();
+});
+
+it('asks before discarding a hidden quantity and clears it on confirmed close', async () => {
+  sharedTransfer();
+  let { drawer } = openRoute();
+  const quantity = within(drawer).getByLabelText('Количество SKU1');
+  await act(async () => fireEvent.click(quantity));
+  fireEvent.change(quantity, { target: { value: '16' } });
+  fireEvent.change(within(drawer).getByLabelText('Поиск по составу перемещения'), { target: { value: 'PPR-20' } });
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  const discard = screen.getByRole('dialog', { name: 'Закрыть карточку без сохранения?' });
+  fireEvent.click(within(discard).getByRole('button', { name: 'Закрыть без сохранения' }));
+  expect(drawer).not.toBeInTheDocument();
+  drawer = openRoute().drawer;
+  expect(within(drawer).getByLabelText('Количество SKU1')).toHaveValue(15);
+  expect(within(drawer).queryByRole('button', { name: 'Открыть заново' })).not.toBeInTheDocument();
+});
+
 it('keeps existing positions actionable when only the receiver target changes', () => {
   const state = initialState();
   state.rebalance.config.receiverPct = 95;
@@ -399,11 +534,11 @@ it('lets the operator submit a quantity while a separate workspace write is pend
   );
 });
 
-it('selects the whole virtual composition and preserves selection while searching', () => {
+function manyTransferState(count: number) {
   const state = rebalanceAppState();
   const sku = state.minMax!.skus[0]!;
   const stocks = state.minMax!.branchStocks;
-  state.minMax!.skus = Array.from({ length: 500 }, (_, i) => ({
+  state.minMax!.skus = Array.from({ length: count }, (_, i) => ({
     ...sku,
     code: `SKU${i + 1}`,
     name: `Товар ${i + 1}`,
@@ -418,7 +553,11 @@ it('selects the whole virtual composition and preserves selection while searchin
   }));
   state.rebalance.proposal = createProposal(state);
   state.rebalance.tab = 'results';
-  harness(state);
+  return state;
+}
+
+it('selects the whole virtual composition and preserves selection while searching', () => {
+  harness(manyTransferState(500));
   const { drawer } = openRoute();
   expect(drawer).toHaveTextContent('500 SKU');
   fireEvent.click(

@@ -8,7 +8,7 @@ export type QuantityDraft = {
   error?: string;
 };
 
-type Entry = { draft: QuantityDraft; edit?: QuantityEdit; detached?: boolean };
+type Entry = { draft: QuantityDraft; edit?: QuantityEdit; detached?: boolean; interrupted?: QuantityDraft };
 
 export function createQuantityEditor(
   begin: (address: QuantityAddress, onLost: (error: Error) => void) => Promise<QuantityEdit>,
@@ -32,6 +32,12 @@ export function createQuantityEditor(
   function detach(address: QuantityAddress) {
     const entry = drafts.get(quantityKey(address));
     if (!entry || entry.draft.phase === 'lost') return;
+    if (entry.interrupted) {
+      entry.draft = entry.interrupted;
+      delete entry.interrupted;
+      publish();
+      return;
+    }
     if (entry.draft.phase === 'saving') {
       entry.detached = true;
       return;
@@ -54,10 +60,12 @@ export function createQuantityEditor(
     },
     async open(address: QuantityAddress, oldValue: number) {
       const key = quantityKey(address);
+      const previous = drafts.get(key)?.draft;
+      if (previous && previous.phase !== 'lost') return;
       const entry: Entry = {
-        draft: { phase: 'opening', value: oldValue, text: String(oldValue) },
+        draft: previous ? { ...previous, phase: 'opening' } : { phase: 'opening', value: oldValue, text: String(oldValue) },
+        ...(previous && { interrupted: previous }),
       };
-      if (drafts.has(key)) return;
       drafts.set(key, entry);
       setDraft(key, () => cancel(address));
       publish();
@@ -72,9 +80,16 @@ export function createQuantityEditor(
           return;
         }
         entry.edit = edit;
+        delete entry.interrupted;
         entry.draft = { phase: 'editing', text: String(edit.value), value: edit.value };
       } catch (error) {
-        if (drafts.get(key) !== entry) return;
+        if (drafts.get(key) !== entry || entry.draft.phase === 'lost') return;
+        if (entry.interrupted) {
+          entry.draft = { ...entry.interrupted, error: errorMessage(error) };
+          delete entry.interrupted;
+          publish();
+          return;
+        }
         setDraft(key);
         entry.draft = { ...entry.draft, phase: 'error', error: errorMessage(error) };
         if (documentErrorCode(error) === 'FIELD_BUSY') {

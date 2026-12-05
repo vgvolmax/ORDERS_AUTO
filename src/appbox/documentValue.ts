@@ -124,6 +124,7 @@ export interface WorkingDocumentBridge extends WorkingDocumentStore {
 const addressedRecordSpaces = {
   cells: { prefix: '00000000-0001-8', start: '00000000-0001-7fff-bfff-ffffffffffff' },
   workspace: { prefix: '00000000-0002-8', start: '00000000-0002-7fff-bfff-ffffffffffff' },
+  conditions: { prefix: '00000000-0003-8', start: '00000000-0003-7fff-bfff-ffffffffffff' },
 } as const;
 const workAddressedSpaces = Object.values(addressedRecordSpaces);
 export const isAddressedRecord = (id: string) => workAddressedSpaces.some(({ prefix }) => id.startsWith(prefix));

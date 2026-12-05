@@ -1,4 +1,4 @@
-import { useContext, useId, useRef, useState } from 'react';
+import { useContext, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { StoreContext } from '../../app/appStore';
 import { useAppBoxDraft } from '../../app/useAppBoxDraft';
@@ -18,6 +18,14 @@ import { summarizeTransferDocuments, transferDecisionLabel } from './transferDoc
 import { TransferDirectionsPopover } from './TransferDirectionsPopover';
 import { TransferQuantityEditor, transferQuantityWarnings, type ReadTransferQuantity } from './TransferQuantityEditor';
 import './TransferDrawer.css';
+
+const noQuantitySubscription = () => () => {};
+const normalizeQuery = (text: string) => text.trim().toLocaleLowerCase('ru');
+const matchesQuery = (line: TransferDocumentLine, query: string) =>
+  [line.skuCode, line.article ?? '', line.name]
+    .join(' ')
+    .toLocaleLowerCase('ru')
+    .includes(query);
 
 export function TransferDrawer({
   document: doc,
@@ -78,12 +86,8 @@ export function TransferDrawer({
   } | null>(null);
   const [quantityDrafts, setQuantityDrafts] = useState(new Map<string, string>());
   const [discardOpen, setDiscardOpen] = useState(false);
-  const rows = doc.lines.filter((l) =>
-    [l.skuCode, l.article ?? '', l.name]
-      .join(' ')
-      .toLocaleLowerCase('ru')
-      .includes(query.trim().toLocaleLowerCase('ru')),
-  );
+  const search = normalizeQuery(query);
+  const rows = doc.lines.filter((line) => matchesQuery(line, search));
   const directionLine = rows.find((line) => line.id === directionContext?.lineId);
   const activeDirections = directionLine && directionsBySku?.get(directionLine.skuCode);
   const directionQuantity = directionLine && directionLine.decision !== 'ACCEPTED'
@@ -99,6 +103,18 @@ export function TransferDrawer({
     if (restoreFocus && directionContext?.anchor.isConnected)
       directionContext.anchor.focus({ preventScroll: true });
   }
+  function changeQuery(value: string) {
+    const nextSearch = normalizeQuery(value);
+    if (editor && runId && nextSearch && nextSearch !== search) {
+      for (const line of rows) {
+        if (line.decision === 'PROPOSED' && !matchesQuery(line, nextSearch)) {
+          editor.detach({ kind: 'transfer', runId, sourceLineId: line.sourceLineId });
+        }
+      }
+    }
+    setQuery(value);
+    closeDirections(false);
+  }
   function setQuantityDraft(lineId: string, value: string | undefined) {
     setQuantityDrafts((drafts) => {
       const next = new Map(drafts);
@@ -107,9 +123,16 @@ export function TransferDrawer({
       return next;
     });
   }
-  const hasUnsavedQuantities = doc.lines.some(
-    (line) => line.decision === 'PROPOSED' && quantityDrafts.has(line.id),
-  );
+  const isUnsavedQuantity = (line: TransferDocumentLine) =>
+    line.decision === 'PROPOSED' && quantityDrafts.has(line.id);
+  const unsavedQuantityCount = doc.lines.filter(isUnsavedQuantity).length;
+  const hasUnsavedQuantities = unsavedQuantityCount > 0;
+  const hiddenQuantityCount = unsavedQuantityCount - rows.filter(isUnsavedQuantity).length;
+  const savingQuantity = useSyncExternalStore(editor?.subscribe ?? noQuantitySubscription, () => Boolean(
+    editor && runId && doc.lines.some(({ sourceLineId }) =>
+      editor.get({ kind: 'transfer', runId, sourceLineId })?.phase === 'saving',
+    ),
+  ));
   useBeforeUnloadWarning(hasUnsavedQuantities);
   function discardQuantities() {
     if (editor && runId) for (const line of doc.lines) {
@@ -232,10 +255,7 @@ export function TransferDrawer({
               aria-label="Поиск по составу перемещения"
               placeholder="Код, артикул или наименование"
               value={query}
-              onValueChange={(value) => {
-                setQuery(value);
-                closeDirections(false);
-              }}
+              onValueChange={changeQuery}
             />
           </label>
           {hasProposals && (
@@ -526,9 +546,13 @@ export function TransferDrawer({
                 К отмене: {revokeIds.length} · {amount(revokeAmount)}
               </small>
             )}
-            {saving && <small role="status">Сохраняем изменения…</small>}
+            {(saving || savingQuantity) && <small role="status">Сохраняем изменения…</small>}
             {hasUnsavedQuantities && (
-              <small role="status">{replaced ? 'Есть несохранённые количества.' : 'Сохраните или отмените правки количества.'}</small>
+              <small role="status">
+                {hiddenQuantityCount > 0
+                  ? `Поиском скрыты правки количества: ${hiddenQuantityCount}. Сбросьте поиск, чтобы вернуться к ним.`
+                  : replaced ? 'Есть несохранённые количества.' : 'Сохраните или отмените правки количества.'}
+              </small>
             )}
           </div>
           <div className="transfer-action-buttons">
@@ -601,7 +625,7 @@ export function TransferDrawer({
                   {replaced ? 'Вернуться к карточке' : 'Продолжить редактирование'}
                 </Button>
                 <Button
-                  disabled={busy}
+                  disabled={busy || savingQuantity}
                   onClick={() => {
                     flushSync(discardQuantities);
                     onClose();
@@ -612,7 +636,7 @@ export function TransferDrawer({
               </>
             }
           >
-            <p>Несохранённые правки количества будут сброшены.</p>
+            <p>{savingQuantity ? 'Дождитесь сохранения количества.' : 'Несохранённые правки количества будут сброшены.'}</p>
           </Dialog>
         )}
         {product && (

@@ -24,6 +24,7 @@ import { describeTransferQuantity } from '../../domain/rebalancing/manualTransfe
 import { Alert, Button, MetricCard } from '../../components/ui';
 import { BrandIcon } from '../../components/BrandIcon';
 import { ConditionsPanel } from './ConditionsPanel';
+import { applyTransferCondition } from '../../domain/rebalancing/transferConditions';
 import { RoutesMatrix } from './RoutesMatrix';
 import { ResultsTable } from './ResultsTable';
 import { AcceptedTransfersView } from './AcceptedTransfersView';
@@ -166,6 +167,7 @@ export function RebalancingPage() {
     state.workspaceId,
     (value) => save((s) => ({ rebalance: { ...s.rebalance, config: value } })),
   );
+  const changeTransferCondition = store.shared?.changeTransferCondition;
   const [registryDraft, changeRegistry] = useDurableDraft(
     r.registry,
     state.workspaceId,
@@ -750,7 +752,11 @@ export function RebalancingPage() {
             />
           )}
           {tab === 'conditions' && (
-            <ConditionsPanel config={configDraft} onChange={config} />
+            <ConditionsPanel config={configDraft} onChange={config}
+              {...(changeTransferCondition && {
+                onConditionChange: (change) => config(applyTransferCondition(configDraft, change), () => changeTransferCondition(change)),
+              })}
+            />
           )}
           {tab === 'accepted' && (
             <AcceptedTransfersView

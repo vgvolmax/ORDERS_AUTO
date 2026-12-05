@@ -5,7 +5,7 @@ export function useDurableDraft<T>(
   value: T,
   identity: string,
   write: (next: T) => Promise<void>,
-): [T, (next: T) => Promise<void>] {
+): [T, (next: T, persist?: (next: T) => Promise<void>) => Promise<void>] {
   const [draft, setDraft] = useState(value);
   const latest = useRef(value),
     owner = useRef(identity),
@@ -21,7 +21,7 @@ export function useDurableDraft<T>(
   useEffect(() => {
     if (pending.current === 0) setDraft(value);
   }, [value]);
-  function change(next: T) {
+  function change(next: T, persist = write) {
     const revision = ++sequence.current,
       generation = identity;
     pending.current++;
@@ -33,7 +33,7 @@ export function useDurableDraft<T>(
     };
     let operation: Promise<void>;
     try {
-      operation = write(next);
+      operation = persist(next);
     } catch (error) {
       operation = Promise.reject(error);
     }

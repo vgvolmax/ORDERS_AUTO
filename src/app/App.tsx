@@ -443,6 +443,18 @@ export function App() {
     sourceUnavailable: sharedSession.sourceUnavailable,
     setDraft: shared.saves.setDraft,
     ...(quantityEditor && { quantityEditor, quantityBusy: shared.quantityBusy }),
+    async changeTransferCondition(change: Parameters<OrdersDocument['changeTransferCondition']>[0]) {
+      if (!owner || owner !== session.current) throw new WorkspaceConflictError();
+      try {
+        await runSaving(() => shared.changeTransferCondition(change), false);
+        await refreshShared.current();
+      } catch (error) {
+        if (owner === session.current) owner.transient({
+          storageError: error instanceof Error ? error.message : 'Условие перемещения не сохранено.',
+        });
+        throw error;
+      }
+    },
     ...(shared.canEditAssignments() && { async beginAssignment(skuCode: string, onLost: (error: Error) => void) {
       assertTransferPostingAvailable(session.current?.getState().rebalance ?? state.rebalance);
       const edit = await shared.beginCatalogAssignment(skuCode, onLost);
