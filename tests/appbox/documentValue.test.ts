@@ -861,6 +861,78 @@ test('supplier assignment leases are shared by sessions of one space and isolate
   await expect(b.beginCatalogAssignment('SKU1', () => {})).rejects.toThrow('только для просмотра');
 });
 
+test('a bulk supplier assignment preserves an open individual edit on a different SKU', async () => {
+  const doc = memoryDocument('shared-catalog', true);
+  doc.state.linked = false;
+  doc.seed(await seedPayload('catalog', {
+    ...catalog, products: [...catalog.products, { code: '003', name: 'Третий товар', article: null }],
+  }));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  const [, beforeBulk] = await Promise.all([a.loadSession(), b.loadSession()]);
+  const edit = await a.beginCatalogAssignment('001', () => {});
+  const assign = (skuCodes: string[]) => b.changeCatalog({
+    kind: 'assign', command: { kind: 'set-primary', skuCodes, supplier: 'Поставщик Б' },
+  }, beforeBulk);
+
+  try {
+    await expect(assign(['001', '002'])).rejects.toThrow('Завершите правку связей товара');
+    expect((await b.loadSession()).catalog?.assignments).toEqual([]);
+
+    await assign(['002', '003']);
+    expect((await b.loadSession()).catalog?.assignments).toEqual([
+      { skuCode: '002', primary: 'Поставщик Б', additional: [] },
+      { skuCode: '003', primary: 'Поставщик Б', additional: [] },
+    ]);
+    await expect(b.beginCatalogAssignment('001', () => {})).rejects.toMatchObject({ code: 'FIELD_BUSY' });
+
+    await edit.save({ kind: 'set-primary', skuCodes: ['001'], supplier: 'Поставщик А' });
+    expect((await b.loadSession()).catalog?.assignments).toEqual(expect.arrayContaining([
+      { skuCode: '001', primary: 'Поставщик А', additional: [] },
+      { skuCode: '002', primary: 'Поставщик Б', additional: [] },
+      { skuCode: '003', primary: 'Поставщик Б', additional: [] },
+    ]));
+  } finally {
+    await edit.cancel();
+  }
+});
+
+test('an individual supplier edit cannot open on a SKU while its bulk assignment publishes', async () => {
+  const doc = memoryDocument('shared-catalog', true);
+  doc.state.linked = false;
+  doc.seed(await seedPayload('catalog', catalog));
+  const a = new OrdersDocument(doc.api);
+  const b = new OrdersDocument(doc.api);
+  const [before] = await Promise.all([a.loadSession(), b.loadSession()]);
+  let release!: () => void;
+  let staged!: () => void;
+  const ready = new Promise<void>(resolve => { staged = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update' && input.recordId === payloadHeaderId) {
+      staged();
+      await gate;
+    }
+  };
+  const publishing = a.changeCatalog({
+    kind: 'assign', command: { kind: 'set-primary', skuCodes: ['001', '002'], supplier: 'Поставщик Б' },
+  }, before);
+
+  try {
+    await ready;
+    await expect(b.beginCatalogAssignment('001', () => {})).rejects.toMatchObject({ code: 'CATALOG_PUBLISHING' });
+  } finally {
+    release();
+    await publishing;
+  }
+  const edit = await b.beginCatalogAssignment('001', () => {});
+  try {
+    expect(edit.assignment?.primary).toBe('Поставщик Б');
+  } finally {
+    await edit.cancel();
+  }
+});
+
 test('retains the confirmed invoice blocks when a lost reply outlives the source reservation', async () => {
   const doc = memoryDocument();
   doc.seed(await seedPayload('invoices', [{ invoice: 'earlier' }]));
@@ -1121,4 +1193,70 @@ test('removes sibling order reviews when two independent saves jointly cross the
   saved = (await a.load()).workspace!;
   expect(saved.data.reviewedOrderIds).toEqual([]);
   expect(saved.data.exportedOrderIds).toEqual([]);
+});
+
+test('saves individual transfer conditions while order quantities and the transfer minimum are open', async () => {
+  const doc = memoryDocument('independent-conditions', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.edits = [{ branch: 'Получатель', skuCode: 'SKU1', qty: 15 }];
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const first = new OrdersDocument(doc.api);
+  const second = new OrdersDocument(doc.api);
+  await Promise.all([first.loadSession(), second.loadSession()]);
+  const order = await first.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  const minimum = await first.beginQuantity({ kind: 'transfer-minimum' }, () => {});
+  await Promise.all([
+    second.changeTransferCondition({ field: 'recipientTrigger', value: 'BELOW_MAX' }),
+    second.changeTransferCondition({ field: 'receiverPct', value: 75 }),
+    second.changeTransferCondition({ field: 'transferMinimumEnabled', value: true }),
+    second.changeTransferCondition({ field: 'stockExceptionEnabled', value: true }),
+    second.changeTransferCondition({ field: 'stockExceptionMultiplier', value: 3 }),
+  ]);
+  await order.save(12);
+  await minimum.save(4500);
+  const current = (await second.load()).workspace!;
+  expect(current.revision).toBe(1);
+  expect(current.data.edits).toEqual([{ branch: 'Получатель', skuCode: 'SKU1', qty: 12 }]);
+  expect(current.data.rebalance.config).toMatchObject({
+    recipientTrigger: 'BELOW_MAX', receiverPct: 75,
+    transferAmountFilter: { enabled: true, threshold: 4500 },
+    stockAmountException: { enabled: true, multiplier: 3 },
+  });
+  await second.save({ ...current, revision: 2, data: { ...current.data, settings: { ...current.data.settings, thresholdMode: 'BRANCH_SUPPLIER' } } }, 1, []);
+  const folded = (await first.load()).workspace!;
+  expect(folded.data.rebalance.config).toEqual(current.data.rebalance.config);
+  expect(folded.data.edits).toEqual(current.data.edits);
+});
+
+test('keeps the latest local slider value when the first change is still saving', async () => {
+  const doc = memoryDocument('queued-condition', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const editor = new OrdersDocument(doc.api);
+  let release!: () => void;
+  let started!: () => void;
+  const staged = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update' && input.fields[0]?.value.includes('"value":80')) {
+      started();
+      await gate;
+    }
+  };
+  const first = editor.changeTransferCondition({ field: 'receiverPct', value: 80 });
+  await staged;
+  const second = editor.changeTransferCondition({ field: 'receiverPct', value: 65 });
+  const saves = Promise.allSettled([first, second]);
+  try {
+    await editor.changeTransferCondition({ field: 'recipientTrigger', value: 'BELOW_MAX' });
+    expect((await editor.load()).workspace?.data.rebalance.config.recipientTrigger).toBe('BELOW_MAX');
+  } finally {
+    release();
+  }
+  expect(await saves).toEqual([{ status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }]);
+  expect((await editor.load()).workspace?.data.rebalance.config.receiverPct).toBe(65);
 });

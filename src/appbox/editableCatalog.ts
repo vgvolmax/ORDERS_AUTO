@@ -1,7 +1,10 @@
 import { applySharedCatalog, parseSharedCatalog, type SharedSupplierCatalog } from '../domain/sharedSupplierCatalog';
 import type { CatalogProduct } from '../domain/supplierCatalog';
 import type { SupplierAssignment } from '../domain/supplierAssignments';
-import { beginAddressedEdit, isAddressedRecord, payloadHeaderId, type PayloadSnapshot, type WorkingDocumentStore } from './documentValue';
+import {
+  beginAddressedEdit, isAddressedRecord, payloadHeaderId,
+  type PayloadSnapshot, type WorkingDocumentStore, type WorkingRecord,
+} from './documentValue';
 
 export type CatalogPayload = SharedSupplierCatalog & { assignmentPhase?: string };
 export type AssignmentEdit = {
@@ -17,6 +20,12 @@ export function beginAssignmentEdit(store: WorkingDocumentStore, skuCode: string
   return beginAddressedEdit(store, 'catalog', JSON.stringify(['assignment', skuCode]),
     JSON.stringify({ skuCode, phase: null } satisfies AssignmentCell),
     row => (JSON.parse(row.values.payload) as AssignmentCell).skuCode === skuCode, onLost);
+}
+
+export function hasBusyAssignment(records: readonly WorkingRecord[], busyRecordIds: ReadonlySet<string>, skuCodes: readonly string[]) {
+  if (!busyRecordIds.size) return false;
+  const targets = new Set(skuCodes);
+  return records.some(row => busyRecordIds.has(row.id) && targets.has((JSON.parse(row.values.payload) as AssignmentCell).skuCode));
 }
 
 export function catalogWithAssignments(snapshot: PayloadSnapshot<CatalogPayload>) {

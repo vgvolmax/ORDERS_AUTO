@@ -31,11 +31,12 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
   const feedback = phase === 'opening' ? 'Открываем поле…' : draft?.error;
   const error = Boolean(draft?.error || validation);
   const active = phase === 'editing' || phase === 'saving' || phase === 'lost';
-  function open() {
-    if (props.disabled || active || phase === 'opening') return;
-    editor.cancel(address);
+  function open(reopen = false) {
+    if (props.disabled || phase === 'opening' || (active && !reopen)) return;
+    if (phase === 'error') editor.cancel(address);
     setJustBlocked(false);
     void editor.open(address, value).then(outcome => {
+      if (reopen && editor.get(address)?.phase === 'editing') onDraftChange?.(undefined);
       if (outcome === 'busy') {
         setJustBlocked(true);
         // The SDK watch supplies subsequent state. This hint covers only the rejected request.
@@ -55,7 +56,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
   }
   return <>
     <span
-      className="appbox-quantity"
+      className={phase === 'lost' ? 'appbox-quantity appbox-quantity-lost' : 'appbox-quantity'}
       data-inline-escape={draft ? '' : undefined}
       onKeyDown={event => {
         if (event.key === 'Escape' && draft && phase !== 'saving' && !event.nativeEvent.isComposing) {
@@ -72,8 +73,9 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
       }}
       onPointerLeave={() => setPointer(undefined)}
       onBlur={event => {
-        if (!event.currentTarget.contains(event.relatedTarget) &&
-          (phase === 'opening' || (phase === 'editing' && draft?.text === String(draft?.value)))) cancel();
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        if (phase === 'opening') editor.detach(address);
+        else if (phase === 'editing' && draft?.text === String(draft?.value)) cancel();
       }}
     >
       <input {...props}
@@ -82,15 +84,18 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
         min={props.min ?? 0}
         step={props.step ?? 'any'}
         value={active ? draft!.text : value}
+        disabled={phase !== 'lost' && props.disabled}
         readOnly={phase !== 'editing'}
         aria-busy={phase === 'opening' || phase === 'saving'}
         aria-description={blocked ? 'Редактируется' : undefined}
         aria-invalid={error}
         aria-describedby={[props['aria-describedby'], feedback || validation ? feedbackId : null].filter(Boolean).join(' ') || undefined}
-        onClick={open}
+        onClick={() => open()}
         onChange={event => {
-          editor.change(address, event.currentTarget.value);
-          onDraftChange?.(event.currentTarget.value);
+          if (phase !== 'editing') return;
+          const text = event.currentTarget.value;
+          editor.change(address, text);
+          onDraftChange?.(text === String(draft?.value) ? undefined : text);
         }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -108,7 +113,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
         <button type="button" className="appbox-quantity-action" aria-label={`Отменить · ${label}`} title="Отменить (Esc)"
           disabled={phase === 'saving'} onClick={cancel}>×</button>
       </>}
-      {phase === 'lost' && <button type="button" className="link" onClick={() => { cancel(); void editor.open(address, value); }}>
+      {phase === 'lost' && <button type="button" className="link" disabled={props.disabled} onClick={() => open(true)}>
         Открыть заново
       </button>}
     </span>

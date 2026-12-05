@@ -1,6 +1,7 @@
 import type { QuantityAddress } from '../appbox/editableCells';
 import type { AssignmentEdit } from '../appbox/editableCatalog';
 import type { QuantityEditor } from '../appbox/quantityEditor';
+import type { TransferConditionChange } from '../domain/rebalancing/transferConditions';
 import { createContext, useContext } from 'react';
 import type { CatalogBase, CatalogChange } from '../domain/catalogChange';
 import type { SupplierCatalog } from '../domain/supplierCatalog';
@@ -49,6 +50,7 @@ export interface Store {
     setDraft: (key: string, discard?: () => void) => void;
     quantityBusy?: (address: QuantityAddress) => boolean;
     quantityEditor?: QuantityEditor;
+    changeTransferCondition?: (change: TransferConditionChange) => Promise<void>;
     beginAssignment?: (skuCode: string, onLost: (error: Error) => void) => Promise<AssignmentEdit>;
     changeCatalog: (change: CatalogChange, toast: string, base?: CatalogBase) => Promise<void>;
     openReport?: (patch: Partial<AppState>) => Promise<void>;

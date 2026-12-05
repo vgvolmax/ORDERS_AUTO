@@ -9,6 +9,24 @@
   min-width: 0;
 }
 
+.appbox-quantity-lost {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+}
+
+.appbox-quantity-lost > input {
+  width: 100%;
+}
+
+.appbox-quantity-lost > .link {
+  max-width: 100%;
+  padding: 4px 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .appbox-quantity > input.appbox-quantity-busy {
   outline: 2px solid #b78432;
   outline-offset: -2px;

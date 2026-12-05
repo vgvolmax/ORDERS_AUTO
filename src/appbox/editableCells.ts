@@ -1,4 +1,5 @@
 import { getTransferAmountFilter } from '../domain/rebalancing';
+import { applyTransferCondition, isTransferConditionChange, type TransferConditionChange } from '../domain/rebalancing/transferConditions';
 import type { WorkspaceData } from '../domain/workspace';
 import { beginAddressedEdit, isAddressedRecord, type WorkingDocumentStore, type WorkingRecord } from './documentValue';
 
@@ -8,13 +9,14 @@ export type QuantityAddress =
   | { kind: 'order-minimum' }
   | { kind: 'transfer-minimum' };
 
-type CellAddress = QuantityAddress | { kind: 'transfer-stock'; skuCode: string; fromBranchId: string };
+type TransferConditionAddress = { kind: 'transfer-condition'; field: TransferConditionChange['field'] };
+type CellAddress = QuantityAddress | TransferConditionAddress | { kind: 'transfer-stock'; skuCode: string; fromBranchId: string };
 type OrderValue = { qty: number | null; orderId: string; reviewMask?: string | undefined };
 type TransferValue = { qty: number; originalQty?: number };
 type TransferStock = { lines: Record<string, TransferValue> };
 type MinimumValue = { qty: number; reviewMask?: string | undefined };
 type QuantityValue = OrderValue | TransferValue | MinimumValue;
-type QuantityCell = { address: CellAddress; phase: string | null; value: QuantityValue | TransferStock | null };
+type QuantityCell = { address: CellAddress; phase: string | null; value: QuantityValue | TransferStock | { condition: TransferConditionChange } | null };
 export type TransferStockAddress = Extract<CellAddress, { kind: 'transfer-stock' }>;
 
 export interface QuantityEdit {
@@ -29,6 +31,7 @@ export function quantityKey(address: CellAddress): string {
     case 'order': return JSON.stringify([address.kind, address.branch, address.skuCode]);
     case 'transfer': return JSON.stringify([address.kind, address.runId, address.sourceLineId]);
     case 'transfer-stock': return JSON.stringify([address.kind, address.skuCode, address.fromBranchId]);
+    case 'transfer-condition': return JSON.stringify([address.kind, address.field]);
     default: return address.kind;
   }
 }
@@ -64,6 +67,10 @@ export function readQuantityCell(row: WorkingRecord): QuantityCell {
         saved && 'lines' in value && value.lines && typeof value.lines === 'object' &&
         !Array.isArray(value.lines) && Object.values(value.lines).every(validTransfer));
       break;
+    case 'transfer-condition':
+      valid = typeof address.field === 'string' && Boolean(marker || saved && 'condition' in value &&
+        value.condition?.field === address.field && isTransferConditionChange(value.condition));
+      break;
   }
   if (!valid) throw new Error('Не удалось прочитать сохранённое количество в AppBox.');
   return cell;
@@ -71,7 +78,8 @@ export function readQuantityCell(row: WorkingRecord): QuantityCell {
 
 export function beginQuantityEdit(api: WorkingDocumentStore, address: CellAddress, onLost: (error: Error) => void) {
   const key = quantityKey(address);
-  const space = address.kind === 'order' || address.kind === 'transfer' ? 'cells' : 'workspace';
+  const space = address.kind === 'transfer-condition' ? 'conditions'
+    : address.kind === 'order' || address.kind === 'transfer' ? 'cells' : 'workspace';
   return beginAddressedEdit(api, 'work', key, JSON.stringify({ address, phase: null, value: null } satisfies QuantityCell),
     row => quantityKey(readQuantityCell(row).address) === key, onLost, space);
 }
@@ -100,6 +108,7 @@ export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRe
   const activeOrders = new Map<string, { address: Extract<QuantityAddress, { kind: 'order' }>; value: OrderValue }>();
   const activeTransfers = new Map<string, TransferValue>();
   const stockTransfers = new Map<string, TransferValue>();
+  const conditions: TransferConditionChange[] = [];
   const keys = new Map<string, string>();
   let orderMinimum: MinimumValue | undefined;
   let transferMinimum: number | undefined;
@@ -110,7 +119,7 @@ export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRe
     if (!isAddressedRecord(row.id)) continue;
     const { address, phase: savedPhase, value } = readQuantityCell(row);
     const key = quantityKey(address);
-    if (address.kind !== 'transfer-stock') keys.set(row.id, key);
+    if (address.kind !== 'transfer-stock' && address.kind !== 'transfer-condition') keys.set(row.id, key);
     if (!value) continue;
     revision = Math.max(revision, row.fieldRevisions.payload ?? row.revision);
     if (savedPhase !== phase) continue;
@@ -120,7 +129,9 @@ export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRe
         if (bits.charCodeAt(index >> 3) & (1 << (index & 7))) invalidated.add(id);
       });
     }
-    if ('lines' in value) {
+    if ('condition' in value) {
+      conditions.push(value.condition);
+    } else if ('lines' in value) {
       for (const [id, transfer] of Object.entries(value.lines)) stockTransfers.set(id, transfer);
     } else if (address.kind === 'order' && 'orderId' in value) activeOrders.set(key, { address, value });
     else if (address.kind === 'transfer' && !('orderId' in value) && address.runId === data.rebalance.proposal?.runId) {
@@ -150,16 +161,23 @@ export function applyQuantityCells(data: WorkspaceData, rows: readonly WorkingRe
     });
     result = { ...result, rebalance: { ...result.rebalance, proposal: { ...proposal, transfers } } };
   }
-  if (transferMinimum !== undefined) {
-    const config = result.rebalance.config;
-    const transferAmountFilter = { ...getTransferAmountFilter(config), threshold: transferMinimum };
-    result = { ...result, rebalance: { ...result.rebalance, config: { ...config, transferAmountFilter } } };
+  if (transferMinimum !== undefined || conditions.length) {
+    let config = conditions.reduce(applyTransferCondition, result.rebalance.config);
+    if (transferMinimum !== undefined) {
+      const transferAmountFilter = { ...getTransferAmountFilter(config), threshold: transferMinimum };
+      config = { ...config, transferAmountFilter };
+    }
+    result = { ...result, rebalance: { ...result.rebalance, config } };
   }
   return { data: result, keys, revision, ordersChanged: Boolean(activeOrders.size || orderMinimum) };
 }
 
 export function quantityPayload(address: QuantityAddress, phase: string, value: QuantityValue) {
   return JSON.stringify({ address, phase, value } satisfies QuantityCell);
+}
+
+export function transferConditionPayload(address: TransferConditionAddress, phase: string, condition: TransferConditionChange) {
+  return JSON.stringify({ address, phase, value: { condition } } satisfies QuantityCell);
 }
 
 export function stockPayload(record: WorkingRecord, phase: string, sourceLineId: string, value: TransferValue) {

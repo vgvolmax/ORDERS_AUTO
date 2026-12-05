@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { getTransferAmountFilter } from '../../domain/rebalancing';
+import { applyTransferCondition, type TransferConditionChange } from '../../domain/rebalancing/transferConditions';
 import { BrandIcon } from '../../components/BrandIcon';
 import { Input, Select } from '../../components/ui';
 import { QuantityInput } from '../../components/QuantityInput';
@@ -8,9 +9,11 @@ import type { RebalanceConfig } from '../../domain/rebalancing';
 export function ConditionsPanel({
   config,
   onChange,
+  onConditionChange,
 }: {
   config: RebalanceConfig;
   onChange: (config: RebalanceConfig) => void | Promise<void>;
+  onConditionChange?: (change: TransferConditionChange) => void | Promise<void>;
 }) {
   const filter = getTransferAmountFilter(config);
   const stockException = config.stockAmountException ?? {
@@ -19,6 +22,9 @@ export function ConditionsPanel({
   };
   const stockGroup = useId();
   const stockHelp = `${stockGroup}-help`;
+  const changeCondition = (change: TransferConditionChange) => onConditionChange
+    ? onConditionChange(change)
+    : onChange(applyTransferCondition(config, change));
   return (
     <>
       <section className="panel">
@@ -35,11 +41,7 @@ export function ConditionsPanel({
               aria-label="Получатель"
               value={config.recipientTrigger}
               onChange={(e) =>
-                onChange({
-                  ...config,
-                  recipientTrigger: e.target
-                    .value as RebalanceConfig['recipientTrigger'],
-                })
+                changeCondition({ field: 'recipientTrigger', value: e.target.value as RebalanceConfig['recipientTrigger'] })
               }
             >
               <option value="BELOW_MIN">Остаток строго ниже Min</option>
@@ -56,7 +58,7 @@ export function ConditionsPanel({
               max="100"
               value={config.receiverPct}
               onChange={(e) =>
-                onChange({ ...config, receiverPct: Number(e.target.value) })
+                changeCondition({ field: 'receiverPct', value: Number(e.target.value) })
               }
             />
           </label>
@@ -78,13 +80,7 @@ export function ConditionsPanel({
                 type="checkbox"
                 checked={filter.enabled}
                 onChange={(e) =>
-                  onChange({
-                    ...config,
-                    transferAmountFilter: {
-                      ...filter,
-                      enabled: e.target.checked,
-                    },
-                  })
+                  changeCondition({ field: 'transferMinimumEnabled', value: e.target.checked })
                 }
               />
               Минимальная сумма SKU в перемещении
@@ -113,13 +109,7 @@ export function ConditionsPanel({
                 checked={stockException.enabled}
                 aria-describedby={stockHelp}
                 onChange={(e) =>
-                  onChange({
-                    ...config,
-                    stockAmountException: {
-                      ...stockException,
-                      enabled: e.target.checked,
-                    },
-                  })
+                  changeCondition({ field: 'stockExceptionEnabled', value: e.target.checked })
                 }
               />
               Остаток
@@ -137,10 +127,7 @@ export function ConditionsPanel({
                     name={stockGroup}
                     checked={stockException.multiplier === multiplier}
                     onChange={() =>
-                      onChange({
-                        ...config,
-                        stockAmountException: { ...stockException, multiplier },
-                      })
+                      changeCondition({ field: 'stockExceptionMultiplier', value: multiplier })
                     }
                   />
                   <BrandIcon name="check" />
