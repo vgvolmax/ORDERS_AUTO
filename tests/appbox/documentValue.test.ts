@@ -596,6 +596,44 @@ test('finds an existing legacy report past a damaged archive and uses a content 
   expect(created[1]).toBe(created[0]);
 });
 
+it('reserves transfer posting without folding addressed quantities or changing their phase', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.state.linked = false;
+  const bridge = new OrdersDocument(doc.api);
+  const state = rebalanceAppState();
+  state.workspaceId = 'doc';
+  state.workspaceRevision = 1;
+  state.rebalance.proposal = createProposal(state);
+  const line = state.rebalance.proposal.transfers[0]!;
+  const old = workspaceFromState(state);
+  doc.seed(await seedPayload('work', { workspace: old, files: [], catalog: null, catalogSource: null }));
+  const edit = await bridge.beginQuantity({ kind: 'transfer', runId: state.rebalance.proposal.runId,
+    sourceLineId: line.sourceLineId }, () => {});
+  await edit.save(line.qty - 1);
+
+  const opened = (await bridge.load()).workspace!;
+  const locked = { ...opened, revision: 2, data: { ...opened.data, rebalance: {
+    ...opened.data.rebalance, transferPosting: { token: 'posting', expiresAt: Date.now() + 120_000 },
+  } } };
+  await bridge.save(locked, 1, [], undefined, true);
+  const saved = await bridge.load();
+  expect(saved.workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(line.qty - 1);
+  expect(saved.workspace?.data.rebalance.transferPosting?.token).toBe('posting');
+  expect(saved.value?.workspace?.schemaVersion === 1 && saved.value.workspace.data.rebalance.proposal?.transfers[0]?.qty)
+    .toBe(line.qty);
+  expect(saved.value?.cellPhase).toBeUndefined();
+
+  const prepared = prepareAcceptedChange(stateFromWorkspace(saved.workspace!), {
+    kind: 'accept', expectedRevision: 0, ids: [line.sourceLineId],
+  }).patch.rebalance!;
+  await bridge.save({ ...locked, revision: 3, data: { ...locked.data,
+    rebalance: { ...prepared, transferPosting: undefined },
+  } }, 2, []);
+  const final = (await bridge.load()).workspace!;
+  expect(final.data.rebalance.accepted[0]?.qty).toBe(line.qty - 1);
+  expect(final.data.rebalance.transferPosting).toBeUndefined();
+});
+
 it('publishes the ledger and the lock atomically in a workspace readable after rollback', async () => {
   const doc = memoryDocument();
   doc.state.linked = false;

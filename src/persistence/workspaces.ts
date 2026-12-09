@@ -173,6 +173,7 @@ export interface WorkspaceSaveOptions {
   reuseSources?: boolean;
   updateView?: boolean;
   previousView?: WorkspaceView;
+  postingReservation?: true;
 }
 
 export async function saveWorkspace(
@@ -183,7 +184,7 @@ export async function saveWorkspace(
 ): Promise<void> {
   checked(value);
   const shared = ordersDocument();
-  if (shared) return shared.save(value, expectedRevision, files, options?.catalog?.value);
+  if (shared) return shared.save(value, expectedRevision, files, options?.catalog?.value, options?.postingReservation);
   if (value.revision !== expectedRevision + 1)
     throw new Error('WORKSPACE_CONFLICT');
   const tx = (await db()).transaction(

@@ -194,7 +194,7 @@ export function createWorkspaceSession({
       storageError: state.storageError ?? null,
     };
   }
-  async function persist(patch: StatePatch, previous: AppState, postingToken?: string): Promise<void> {
+  async function persist(patch: StatePatch, previous: AppState, postingToken?: string, postingReservation?: true): Promise<void> {
     const update = typeof patch === 'function' ? patch(previous) : patch;
     if (!Object.keys(update).length) return;
     const viewOnly = Object.keys(update).every((key) =>
@@ -348,6 +348,7 @@ export function createWorkspaceSession({
         reuseSources: !replaced && !minMaxChanged && !previous.minMaxBranchNamesRepaired && next.suppliers === previous.suppliers &&
           next.minMaxIssues === previous.minMaxIssues && next.supplierIssues === previous.supplierIssues,
         updateView: viewChanged || replaced || previous.workspaceRevision < 0,
+        ...(postingReservation && { postingReservation }),
         ...(viewChanged && !replaced && previous.workspaceRevision >= 0
           ? { previousView: workspaceView(previous) }
           : {}),
@@ -380,14 +381,14 @@ export function createWorkspaceSession({
             ...state.rebalance,
             transferPosting: { token, expiresAt: Date.now() + postingTimeoutMs },
           },
-        }, state);
+        }, state, undefined, true);
         try {
           // A large document may finish preparing the first write after its lease
           // has elapsed. Renew against that exact revision before applying the batch.
           if (!activeTransferPosting(state.rebalance)) {
             await persist({ rebalance: { ...state.rebalance,
               transferPosting: { token, expiresAt: Date.now() + postingTimeoutMs },
-            } }, state);
+            } }, state, undefined, true);
           }
           const update = patch(state);
           await persist({

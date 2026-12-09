@@ -14,6 +14,14 @@ export function acceptedEconomicDiagnostics(
   snapshot: RebalanceSnapshot,
   accepted: readonly AcceptedTransfer[],
 ): RebalanceIssue[] {
+  const fingerprints = new Map<RebalanceConfig, string>();
+  function fingerprint(config: RebalanceConfig) {
+    const cached = fingerprints.get(config);
+    if (cached !== undefined) return cached;
+    const value = rebalanceConfigFingerprint(config);
+    fingerprints.set(config, value);
+    return value;
+  }
   const prices = new Map(
     snapshot.skus.map((s) => [s.skuCode, s.referencePrice]),
   );
@@ -37,7 +45,7 @@ export function acceptedEconomicDiagnostics(
       t.sourceRunId,
       t.skuCode,
       t.toBranchId,
-      rebalanceConfigFingerprint(t.acceptedConfig),
+      fingerprint(t.acceptedConfig),
     ]);
     const group = groups.get(key) ?? {
       skuCode: t.skuCode,
@@ -60,7 +68,7 @@ export function acceptedEconomicDiagnostics(
       skuCode: group.skuCode,
       branchId: group.branchId,
       sourceRunId: group.sourceRunId,
-      configFingerprint: rebalanceConfigFingerprint(group.config),
+      configFingerprint: fingerprint(group.config),
       quantity,
       threshold,
       severity: 'WARNING' as const,
@@ -94,7 +102,7 @@ export function acceptedEconomicDiagnostics(
       continue;
     const key = JSON.stringify([
       t.sourceRunId,
-      rebalanceConfigFingerprint(t.acceptedConfig),
+      fingerprint(t.acceptedConfig),
     ]);
     const lines = documents.get(key) ?? [];
     lines.push(t);
@@ -125,7 +133,7 @@ export function acceptedEconomicDiagnostics(
         fromBranchId: group.fromBranchId,
         toBranchId: group.toBranchId,
         sourceRunId: first.sourceRunId,
-        configFingerprint: rebalanceConfigFingerprint(first.acceptedConfig),
+        configFingerprint: fingerprint(first.acceptedConfig),
         amount: group.amount,
         threshold,
         severity: 'WARNING',

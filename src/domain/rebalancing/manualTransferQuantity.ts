@@ -1,7 +1,7 @@
 import { moneyProduct, moneyProductsLessThan } from '../money';
 import { acceptedTotals, routeAllows } from './constraints';
 import { isStepQuantity, quantityFromUnits, receiverTarget, stepUnits, sumQuantities } from './numbers';
-import { getAmountExemptDonors, getTransferAmountFilter } from './transferAmounts';
+import { getTransferAmountFilter, stockExceedsAmountException } from './transferAmounts';
 import {
   RebalanceError,
   stockKey,
@@ -34,18 +34,47 @@ export interface TransferQuantityDetails {
   belowAmountThreshold: boolean;
 }
 
-function activePlan(input: TransferQuantityInput, exceptSourceLineId?: string) {
+function activePlan(input: TransferQuantityInput) {
   const resolved = new Set(input.rejectedLineIds);
   for (const line of input.accepted) {
     if (line.sourceRunId === input.proposal.runId) resolved.add(line.sourceLineId);
   }
-  return [
-    ...input.accepted,
-    ...input.proposal.transfers.filter((line) =>
-      line.sourceLineId !== exceptSourceLineId && !resolved.has(line.sourceLineId),
-    ),
-  ];
+  return [...input.accepted, ...input.proposal.transfers.filter(line => !resolved.has(line.sourceLineId))];
 }
+
+function groupedBySku<T extends { skuCode: string }>(rows: readonly T[]) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const group = groups.get(row.skuCode);
+    if (group) group.push(row);
+    else groups.set(row.skuCode, [row]);
+  }
+  return groups;
+}
+
+const snapshotIndexes = new WeakMap<RebalanceSnapshot, {
+  skus: Map<string, RebalanceSnapshot['skus'][number]>;
+  stocks: Map<string, RebalanceSnapshot['stocks'][number]>;
+}>();
+
+function indexSnapshot(snapshot: RebalanceSnapshot) {
+  let index = snapshotIndexes.get(snapshot);
+  if (!index) {
+    index = {
+      skus: new Map(snapshot.skus.map(sku => [sku.skuCode, sku])),
+      stocks: new Map(snapshot.stocks.map(row => [stockKey(row.skuCode, row.branchId), row])),
+    };
+    snapshotIndexes.set(snapshot, index);
+  }
+  return index;
+}
+
+const proposalIndexes = new WeakMap<RebalanceProposal, {
+  lines: Map<string, RebalanceTransfer>;
+  bySku: Map<string, RebalanceTransfer[]>;
+}>();
+const acceptedIndexes = new WeakMap<readonly AcceptedTransfer[], Map<string, AcceptedTransfer[]>>();
+const rejectedIndexes = new WeakMap<readonly string[], Set<string>>();
 
 export function describeTransferQuantity(
   input: TransferQuantityInput,
@@ -53,22 +82,44 @@ export function describeTransferQuantity(
   draftQty?: number,
 ): TransferQuantityDetails | null {
   const { snapshot, proposal, accepted, config } = input;
-  const line = proposal.transfers.find((t) => t.sourceLineId === sourceLineId);
-  if (!line || !routeAllows(config, line.fromBranchId, line.toBranchId) || accepted.some((t) =>
-    t.sourceRunId === proposal.runId && t.sourceLineId === sourceLineId,
-  )) return null;
+  let planIndex = proposalIndexes.get(proposal);
+  if (!planIndex) {
+    planIndex = {
+      lines: new Map(proposal.transfers.map(line => [line.sourceLineId, line])),
+      bySku: groupedBySku(proposal.transfers),
+    };
+    proposalIndexes.set(proposal, planIndex);
+  }
+  const line = planIndex.lines.get(sourceLineId);
+  if (!line || !routeAllows(config, line.fromBranchId, line.toBranchId)) return null;
 
-  const sku = snapshot.skus.find((s) => s.skuCode === line.skuCode);
-  const rows = snapshot.stocks.filter((s) => s.skuCode === line.skuCode);
-  const donor = rows.find((s) => s.branchId === line.fromBranchId);
-  const recipient = rows.find((s) => s.branchId === line.toBranchId);
+  let acceptedBySku = acceptedIndexes.get(accepted);
+  if (!acceptedBySku) {
+    acceptedBySku = groupedBySku(accepted);
+    acceptedIndexes.set(accepted, acceptedBySku);
+  }
+  const acceptedSku = acceptedBySku.get(line.skuCode) ?? [];
+  const resolved = new Set(acceptedSku.filter(t => t.sourceRunId === proposal.runId).map(t => t.sourceLineId));
+  if (resolved.has(sourceLineId)) return null;
+
+  const { skus, stocks } = indexSnapshot(snapshot);
+  const sku = skus.get(line.skuCode);
+  const donorKey = stockKey(line.skuCode, line.fromBranchId);
+  const recipientKey = stockKey(line.skuCode, line.toBranchId);
+  const donor = stocks.get(donorKey);
+  const recipient = stocks.get(recipientKey);
   if (!sku?.quantityStep || !donor || donor.max == null || !recipient ||
       recipient.min == null || recipient.max == null) return null;
 
-  const plan = activePlan(input, sourceLineId).filter((t) => t.skuCode === line.skuCode);
-  const totals = acceptedTotals(plan);
-  const donorKey = stockKey(line.skuCode, line.fromBranchId);
-  const recipientKey = stockKey(line.skuCode, line.toBranchId);
+  let rejected = rejectedIndexes.get(input.rejectedLineIds);
+  if (!rejected) {
+    rejected = new Set(input.rejectedLineIds);
+    rejectedIndexes.set(input.rejectedLineIds, rejected);
+  }
+  const otherLines = (planIndex.bySku.get(line.skuCode) ?? []).filter(t =>
+    t.sourceLineId !== sourceLineId && !resolved.has(t.sourceLineId) && !rejected.has(t.sourceLineId),
+  );
+  const totals = acceptedTotals([...acceptedSku, ...otherLines]);
   const reservedOtherQty = totals.outgoing.get(donorKey) ?? 0;
   const free = Math.max(0, sumQuantities([donor.stock, -reservedOtherQty]));
   const qty = draftQty !== undefined && Number.isFinite(draftQty) && draftQty > 0
@@ -76,9 +127,13 @@ export function describeTransferQuantity(
   const filter = getTransferAmountFilter(config);
   const price = sku.referencePrice;
   const amount = price == null ? null : moneyProduct(qty, price);
-  const beforeThisRun = accepted.filter((t) => t.sourceRunId !== proposal.runId);
-  const amountExempt = filter.enabled && config.stockAmountException?.enabled &&
-    getAmountExemptDonors(snapshot, config, acceptedTotals(beforeThisRun).outgoing).has(donorKey);
+  const exception = config.stockAmountException;
+  const amountExempt = filter.enabled && exception?.enabled && stockExceedsAmountException(
+    donor,
+    sumQuantities(acceptedSku.filter(t => t.sourceRunId !== proposal.runId &&
+      t.fromBranchId === line.fromBranchId).map(t => t.qty)),
+    exception.multiplier,
+  );
   return {
     maxQty: quantityFromUnits(stepUnits(free, sku.quantityStep), sku.quantityStep),
     reservedOtherQty,

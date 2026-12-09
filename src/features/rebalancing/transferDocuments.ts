@@ -93,10 +93,15 @@ export function buildTransferDirections(docs: TransferDocument[]) {
   return directionsBySku;
 }
 
-export function summarizeTransferDocuments(docs: TransferDocument[]) {
+export function summarizeTransferDocuments(
+  docs: TransferDocument[], selectedIds?: ReadonlySet<string>,
+) {
   const lines = docs.flatMap((doc) => doc.lines);
   const active = lines.filter((line) => line.decision !== 'REJECTED');
   const accepted = active.filter((line) => line.decision === 'ACCEPTED');
+  const selected = active.filter(line => selectedIds
+    ? line.decision === 'PROPOSED' && selectedIds.has(line.sourceLineId)
+    : line.selected);
   const amount = (items: TransferDocumentLine[]) => {
     if (items.some((line) => line.amount === null)) return null;
     const value = moneySum(items.map((line) => line.amount!));
@@ -105,12 +110,12 @@ export function summarizeTransferDocuments(docs: TransferDocument[]) {
   return {
     totalAmount: amount(active),
     acceptedAmount: amount(accepted),
-    selectedAmount: amount(active.filter((line) => line.selected)),
+    selectedAmount: amount(selected),
     activeCount: active.length,
     acceptedCount: accepted.length,
     proposedCount: active.length - accepted.length,
     rejectedCount: lines.length - active.length,
-    selectedCount: active.filter((line) => line.selected).length,
+    selectedCount: selected.length,
   };
 }
 
@@ -158,10 +163,10 @@ export function buildTransferDocuments(
       (scope.branchId &&
         t.fromBranchId !== scope.branchId &&
         t.toBranchId !== scope.branchId) ||
-      ![t.skuCode, sku?.article ?? '', sku?.name ?? '', fromName, toName]
+      (query && ![t.skuCode, sku?.article ?? '', sku?.name ?? '', fromName, toName]
         .join(' ')
         .toLocaleLowerCase('ru')
-        .includes(query)
+        .includes(query))
     )
       continue;
     const side = (

@@ -225,6 +225,40 @@ export function RebalancingPage() {
       return { rebalance: { ...s.rebalance, ...value } };
     }),
   );
+  const selectionWrite = useRef<{
+    batch: { workspaceId: string; runId: string | undefined; selectedLineIds: string[] };
+    saved: Promise<void>;
+  } | null>(null);
+  function changeSelection(selectedLineIds: string[]) {
+    const runId = r.proposal?.runId;
+    void changeDecisions({ ...decisions, selectedLineIds }, (value) => {
+      const queued = selectionWrite.current;
+      if (queued?.batch.workspaceId === state.workspaceId && queued.batch.runId === runId) {
+        queued.batch.selectedLineIds = value.selectedLineIds;
+        return queued.saved;
+      }
+      const batch = { workspaceId: state.workspaceId, runId, selectedLineIds: value.selectedLineIds };
+      let started = false;
+      const clearBatch = () => {
+        if (selectionWrite.current?.batch === batch) selectionWrite.current = null;
+      };
+      const saved = save((current) => {
+        started = true;
+        clearBatch();
+        if (current.rebalance.proposal?.runId !== runId)
+          throw new Error('STALE_PROPOSAL');
+        const previous = current.rebalance.selectedLineIds;
+        if (previous.length === batch.selectedLineIds.length &&
+            previous.every((id, index) => id === batch.selectedLineIds[index])) return {};
+        return { rebalance: { ...current.rebalance, selectedLineIds: batch.selectedLineIds } };
+      });
+      if (!started) {
+        selectionWrite.current = { batch, saved };
+        void saved.then(clearBatch, clearBatch);
+      }
+      return saved;
+    }).catch((cause: unknown) => setError(rebalanceMessage(cause)));
+  }
   const totals = useMemo(
     () =>
       summarizeTransferDocuments(
@@ -249,12 +283,13 @@ export function RebalancingPage() {
       state.minMax?.skus,
     ],
   );
-  const issues = [
+  const issues = useMemo(() => [
     ...(d.snapshot?.issues ?? []),
     ...(r.proposal?.exclusions.filter((i) => !i.code.startsWith('ACCEPTED_')) ??
       []),
     ...acceptedDiagnostics,
-  ].sort((left, right) => d.compareSku(left.skuCode ?? '', right.skuCode ?? ''));
+  ].sort((left, right) => d.compareSku(left.skuCode ?? '', right.skuCode ?? '')),
+  [d.snapshot, d.compareSku, r.proposal?.exclusions, acceptedDiagnostics]);
   const limitedSkuCount = r.proposal?.exclusions.filter(
     (issue) => issue.code === 'TRANSFER_SEARCH_LIMIT',
   ).length ?? 0;
@@ -296,6 +331,7 @@ export function RebalancingPage() {
     }
   }
   function toggleRejection(id: string) {
+    selectionWrite.current = null;
     setError('');
     const rejectedLineIds = decisions.rejectedLineIds.includes(id)
       ? decisions.rejectedLineIds.filter((value) => value !== id)
@@ -813,9 +849,7 @@ export function RebalancingPage() {
                     onClearScope={() =>
                       changeFilters({ query: '', resultScope: {} })
                     }
-                    onSelection={(selectedLineIds) =>
-                      changeDecisions({ ...decisions, selectedLineIds })
-                    }
+                    onSelection={changeSelection}
                     onReject={toggleRejection}
                     onRevoke={(id) => open('revoke', [id])}
                     onRevokeMany={(ids) => open('revoke', ids)}

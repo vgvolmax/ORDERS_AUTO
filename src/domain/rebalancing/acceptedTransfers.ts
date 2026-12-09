@@ -98,6 +98,7 @@ export function acceptTransfers(
   );
   const existingIds = new Set(input.currentAccepted.map((t) => t.transferId));
   const additions: AcceptedTransfer[] = [];
+  let capturedConfig: AcceptedTransfer['acceptedConfig'] | undefined;
   for (const t of selected) {
     const existing = existingBySource.get(
       JSON.stringify([p.runId, t.sourceLineId]),
@@ -128,7 +129,7 @@ export function acceptTransfers(
       ...(review ? { operatorReviewed: true as const } : {}),
       snapshotId: input.snapshot.snapshotId,
       acceptedAt: input.acceptedAt,
-      acceptedConfig: structuredClone({
+      acceptedConfig: capturedConfig ??= structuredClone({
         ...acceptedConfig,
         transferAmountFilter: getTransferAmountFilter(acceptedConfig),
       }),
@@ -167,8 +168,7 @@ export function acceptTransfers(
   if (additions.some((t) => !eligible.has(stockKey(t.skuCode, t.toBranchId))))
     throw new RebalanceError('INVALID_TRANSFER_BATCH');
   if (review) {
-    assertConfig(acceptedConfig);
-    const currentRules = routeRules(acceptedConfig);
+    const currentRules = assertConfig(acceptedConfig);
     const originalRules = routeRules(p.config);
     if (additions.some((t) =>
       !routeAllows(acceptedConfig, t.fromBranchId, t.toBranchId, currentRules) ||

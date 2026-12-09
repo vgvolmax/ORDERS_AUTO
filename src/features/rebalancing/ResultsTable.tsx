@@ -73,7 +73,7 @@ export function ResultsTable({
         policies,
         skus,
         snapshot,
-        selected,
+        selected: [],
         rejected,
         query,
         scope,
@@ -85,7 +85,6 @@ export function ResultsTable({
       policies,
       skus,
       snapshot,
-      selected,
       rejected,
       query,
       scope,
@@ -102,7 +101,7 @@ export function ResultsTable({
     setOpenedDocument(null);
   }, [acceptanceCompleted]);
   const allDocs = useMemo(
-    () => buildTransferDocuments({ ...input, query: '', scope: {} }),
+    () => buildTransferDocuments({ ...input, selected: [], query: '', scope: {} }),
     [
       proposal,
       accepted,
@@ -110,7 +109,6 @@ export function ResultsTable({
       policies,
       skus,
       snapshot,
-      selected,
       rejected,
     ],
   );
@@ -220,7 +218,7 @@ export function ResultsTable({
             <input
               type="checkbox"
               aria-label="Выбрать видимые предложения"
-              checked={eligible.length > 0 && eligible.every((l) => l.selected)}
+              checked={eligible.length > 0 && eligible.every((l) => selectedSet.has(l.sourceLineId))}
               disabled={!eligible.length || stale || busy || readOnly}
               onChange={(e) =>
                 onSelection(
@@ -266,7 +264,7 @@ export function ResultsTable({
                 className: 'transfer-identity',
                 render: (id) => {
                   const summary = summarizeTransferDocuments(
-                    allDocs.filter((doc) => doc.fromBranchId === id),
+                    allDocs.filter((doc) => doc.fromBranchId === id), selectedSet,
                   );
                   return (
                     <div
@@ -303,7 +301,7 @@ export function ResultsTable({
                 render: (from: string) => {
                   const doc = byId.get(JSON.stringify([from, to]));
                   if (!doc) return <span className="muted">—</span>;
-                  const summary = summarizeTransferDocuments([doc]);
+                  const summary = summarizeTransferDocuments([doc], selectedSet);
                   const fullRoute = routeSummaries.get(doc.id) ?? summary;
                   const routeClass = fullRoute.proposedCount
                     ? ''
@@ -371,7 +369,7 @@ export function ResultsTable({
                           Отклонено: {fullRoute.rejectedCount}
                         </span>
                       )}
-                      {doc.lines.some((l) => l.selected) && (
+                      {summary.selectedCount > 0 && (
                         <span>Выбрано к принятию: {summary.selectedCount}</span>
                       )}
                     </button>
