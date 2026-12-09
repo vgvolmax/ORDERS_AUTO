@@ -1,4 +1,4 @@
-import { useContext, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { StoreContext } from '../../app/appStore';
 import { AppBoxQuantityInput } from '../../components/AppBoxQuantityInput';
 import { BrandIcon } from '../../components/BrandIcon';
@@ -12,9 +12,11 @@ export type ReadTransferQuantity = (
   qty?: number,
 ) => TransferQuantityDetails | null;
 
+const noSubscription = () => () => undefined;
+
 export function TransferQuantityEditor({
   line,
-  draft,
+  draft: localDraft,
   disabled,
   readOnly = false,
   quantityDetails,
@@ -46,6 +48,14 @@ export function TransferQuantityEditor({
       inputRef.current?.focus({ preventScroll: true });
     }
   }, [disabled, saving]);
+  const editor = readOnly ? undefined : store?.shared?.quantityEditor;
+  const runId = store?.state.rebalance.proposal?.runId;
+  const address = runId && { kind: 'transfer' as const, runId, sourceLineId: line.sourceLineId };
+  const cellDraft = useSyncExternalStore(editor?.subscribe ?? noSubscription,
+    () => address ? editor?.get(address) : undefined);
+  const draft = editor
+    ? cellDraft && cellDraft.text !== String(cellDraft.value) ? cellDraft.text : undefined
+    : localDraft;
   const qty = Number(draft);
   const validQty = Number.isSafeInteger(qty) && qty > 0;
   const details =
@@ -84,21 +94,12 @@ export function TransferQuantityEditor({
     }
   }
 
-  const editor = store?.shared?.quantityEditor;
-  const runId = store?.state.rebalance.proposal?.runId;
-  if (editor && runId && !readOnly) {
-    const address = { kind: 'transfer' as const, runId, sourceLineId: line.sourceLineId };
+  if (editor && address) {
     return <div className="transfer-quantity">
       <AppBoxQuantityInput address={address} editor={editor} busy={store?.shared?.quantityBusy?.(address) ?? false}
         disabled={disabled} value={line.qty} min={1} step={1} aria-label={`Количество ${line.skuCode}`}
         aria-describedby={warnings.length ? feedbackId : undefined} onDraftChange={onDraft}
-        validate={(text) => {
-          const qty = Number(text);
-          if (!Number.isSafeInteger(qty) || qty < 1) return 'Введите целое количество больше нуля.';
-          const limits = quantityDetails?.(line.sourceLineId, qty);
-          if (limits === null) return 'Количество недоступно для правки.';
-          if (limits && qty > limits.maxQty) return `Максимум для этого направления: ${fmtQty(limits.maxQty)} ${unit}.`;
-        }} />
+        validate={text => Number(text) < 1 ? 'Введите целое количество больше нуля.' : validation} />
       <small>Ед. изм.: {unit}</small>
       {manual && <small className="transfer-manual-qty">Вручную · расчёт {fmtQty(originalQty)}</small>}
       {warnings.length > 0 && <ul id={feedbackId} className="warning-text">

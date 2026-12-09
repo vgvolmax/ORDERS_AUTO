@@ -629,7 +629,7 @@ it('reserves transfer posting without folding addressed quantities or changing t
   const locked = { ...opened, revision: 2, data: { ...opened.data, rebalance: {
     ...opened.data.rebalance, transferPosting: { token: 'posting', expiresAt: Date.now() + 120_000 },
   } } };
-  await bridge.save(locked, 1, [], undefined, true);
+  await bridge.save(locked, 1, [], undefined, 'transfer-posting');
   const saved = await bridge.load();
   expect(saved.workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(line.qty - 1);
   expect(saved.workspace?.data.rebalance.transferPosting?.token).toBe('posting');
@@ -646,6 +646,81 @@ it('reserves transfer posting without folding addressed quantities or changing t
   const final = (await bridge.load()).workspace!;
   expect(final.data.rebalance.accepted[0]?.qty).toBe(line.qty - 1);
   expect(final.data.rebalance.transferPosting).toBeUndefined();
+});
+
+it('saves the transfer selection while a colleague holds a quantity cell', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceId = 'doc';
+  state.workspaceRevision = 1;
+  state.rebalance.proposal = createProposal(state);
+  const proposal = state.rebalance.proposal;
+  const line = proposal.transfers[0]!;
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: null, catalogSource: null }));
+  const writer = new OrdersDocument(doc.api);
+  const colleague = new OrdersDocument(doc.api);
+  await Promise.all([writer.loadSession(), colleague.loadSession()]);
+  const edit = await colleague.beginQuantity({ kind: 'transfer', runId: proposal.runId, sourceLineId: line.sourceLineId }, () => {});
+  expect(doc.commands.filter(command => command.kind === 'insert')).toHaveLength(1);
+  const opened = (await writer.load()).workspace!;
+  await writer.save({ ...opened, revision: 2, data: { ...opened.data, rebalance: {
+    ...opened.data.rebalance, selectedLineIds: [line.sourceLineId],
+  } } }, 1, [], undefined, 'transfer-selection');
+  await edit.save(line.qty - 1);
+  const saved = await writer.load();
+  expect(saved.value?.cellPhase).toBeUndefined();
+  expect(saved.workspace?.data.rebalance.selectedLineIds).toEqual([line.sourceLineId]);
+  expect(saved.workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(line.qty - 1);
+});
+
+it('refreshes only the addressed records changed since the previous read', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceId = 'doc';
+  state.workspaceRevision = 1;
+  state.edits = [];
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: null, catalogSource: null }));
+  for (let index = 0; index < 12; index++) {
+    const marker = await beginQuantityEdit(doc.api, { kind: 'order', branch: 'Получатель', skuCode: 'MARKER-' + index }, () => {});
+    await marker.cancel();
+  }
+  const reader = new OrdersDocument(doc.api);
+  const writer = new OrdersDocument(doc.api);
+  await Promise.all([writer.loadSession(), reader.loadSession()]);
+  const edit = await writer.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  await edit.save(18);
+  doc.reads.length = 0;
+  expect((await reader.load()).workspace?.data.edits[0]?.qty).toBe(18);
+  expect(doc.reads).toHaveLength(2);
+  expect(doc.reads[1]).toMatchObject({ collection: 'work', limit: 1 });
+});
+
+it('reuses recent cell records after publishing a workspace with their values folded into it', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceId = 'doc';
+  state.workspaceRevision = 1;
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: null, catalogSource: null }));
+  const bridge = new OrdersDocument(doc.api);
+  await bridge.loadSession();
+  const address = { kind: 'order', branch: 'Получатель', skuCode: 'SKU1' } as const;
+  const marker = await bridge.beginQuantity(address, () => {});
+  await marker.cancel();
+  const minimum = await bridge.beginQuantity({ kind: 'order-minimum' }, () => {});
+  await minimum.save(5000);
+
+  const opened = (await bridge.load()).workspace!;
+  await bridge.save({ ...opened, revision: 2 }, 1, []);
+  doc.commands.length = 0;
+  const edit = await bridge.beginQuantity(address, () => {});
+  expect(doc.commands.filter(command => command.kind === 'insert')).toHaveLength(0);
+  await edit.save(18);
+  const saved = (await bridge.load()).workspace!;
+  expect(saved.data.edits.find(row => row.skuCode === 'SKU1')?.qty).toBe(18);
+  expect(saved.data.settings.minimumOrderAmount).toBe(5000);
 });
 
 it('publishes the ledger and the lock atomically in a workspace readable after rollback', async () => {
@@ -1399,6 +1474,38 @@ test('rejects a late quantity command after the donor lease expires and a collea
   await expect(delayed).rejects.toMatchObject({ code: 'LEASE_LOST' });
   const quantities = (await a.load()).workspace?.data.rebalance.proposal?.transfers.map(row => row.qty);
   expect(quantities).toEqual([10, 60]);
+});
+
+test('rejects a stale transfer draft opened after the previous row lease expired', async () => {
+  const { doc, a, b, first, second } = await stockEditingScenario();
+  await second.cancel();
+  const proposal = (await a.load()).workspace!.data.rebalance.proposal!;
+  const row = [...doc.collectionRows('work').values()].find(item =>
+    item.values.payload.includes('"sourceLineId":"first"'))!;
+  let notify!: () => void;
+  let release!: () => void;
+  const arrived = new Promise<void>(resolve => { notify = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  doc.state.fail = async (input, phase) => {
+    if (phase === 'before' && input.kind === 'update') {
+      notify();
+      await gate;
+    }
+  };
+  const saving = first.save(30);
+  let replacement;
+  try {
+    await arrived;
+    doc.expire('work', row.id);
+    replacement = await b.beginQuantity({ kind: 'transfer', runId: proposal.runId, sourceLineId: 'first' }, () => {});
+    expect(replacement.value).toBe(10);
+  } finally {
+    release();
+    await saving;
+  }
+  await expect(replacement.save(20)).rejects.toMatchObject({ code: 'RECORD_CHANGED' });
+  await replacement.cancel();
+  expect((await a.load()).workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(30);
 });
 
 test('removes sibling order reviews when two independent saves jointly cross the supplier minimum', async () => {

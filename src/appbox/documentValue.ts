@@ -131,7 +131,7 @@ export const isAddressedRecord = (id: string) => workAddressedSpaces.some(({ pre
 
 export async function beginAddressedEdit(store: WorkingDocumentStore, collection: Collection, key: string,
   marker: string, matches: (row: WorkingRecord) => boolean, onLost?: (error: Error) => void,
-  space: keyof typeof addressedRecordSpaces = 'cells',
+  space: keyof typeof addressedRecordSpaces = 'cells', knownRecords?: readonly WorkingRecord[],
 ): Promise<FieldLease> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
   const hex = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -140,7 +140,15 @@ export async function beginAddressedEdit(store: WorkingDocumentStore, collection
     const page = await store.read({ collection, limit: 1, after: precedingCursor(id)! });
     return page.records.find(row => row.id === id);
   }
-  let row = await find();
+  const cached = knownRecords?.find(row => row.id === id);
+  if (cached && matches(cached)) {
+    try {
+      return await beginPayloadEdit(store, collection, cached, onLost);
+    } catch (error) {
+      if (!['RECORD_CHANGED', 'RECORD_NOT_FOUND'].includes(String(documentErrorCode(error)))) throw error;
+    }
+  }
+  let row = !knownRecords || cached ? await find() : undefined;
   if (!row) {
     try {
       await store.command({ kind: 'insert', collection, commandId: crypto.randomUUID(), recordId: id, values: { payload: marker } });
@@ -487,8 +495,41 @@ export async function readUpdatedPayload<T>(
   return decodedSnapshot<T>(rows, undefined, previous);
 }
 
+async function readChangedAddressedRows(
+  api: Pick<WorkingDocumentStore, 'read' | 'changes'>,
+  collection: Collection,
+  records: WorkingRecord[],
+  previousRevision: number,
+  revision: number,
+) {
+  const changeSet = await api.changes?.(previousRevision).catch(() => undefined);
+  if (!changeSet || changeSet.resync || changeSet.revision !== revision || !changeSet.changes.length) return null;
+  const changes = new Map<string, DocumentChanges['changes'][number]>();
+  for (const change of changeSet.changes) {
+    if (change.collection !== collection || !change.recordId || !isAddressedRecord(change.recordId)) continue;
+    const previous = changes.get(change.recordId);
+    if (!previous || previous.revision <= change.revision) changes.set(change.recordId, change);
+  }
+  if (changes.size > 8) return null;
+  const updated = new Map(records.filter(row => isAddressedRecord(row.id)).map(row => [row.id, row]));
+  const rows = await Promise.all([...changes].map(async ([id, change]) => {
+    if (change.kind === 'delete') return { id };
+    const after = precedingCursor(id);
+    if (!after) return null;
+    const page = await api.read({ collection, revision, after, limit: 1 });
+    const row = page.records.find(item => item.id === id);
+    return row && { id, row };
+  }));
+  for (const item of rows) {
+    if (!item) return null;
+    if (item.row) updated.set(item.id, item.row);
+    else updated.delete(item.id);
+  }
+  return [...updated.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
 async function updatedRecords(
-  api: Pick<WorkingDocumentBridge, 'read'>, collection: Collection, records: WorkingRecord[],
+  api: Pick<WorkingDocumentBridge, 'read' | 'changes'>, collection: Collection, records: WorkingRecord[],
   documentId: string, maxMissing = 8, previousRevision?: number,
 ) {
   const updated = await pinned(async () => {
@@ -501,17 +542,23 @@ async function updatedRecords(
     const missing = ids.filter((id) => !blocks.has(id));
     // When many chunks changed, a paged read is cheaper than requesting them individually.
     if (missing.length > maxMissing || missing.some((id) => precedingCursor(id) === null)) return null;
-    const fetched = await Promise.all(missing.map(async (id) => {
+    const fetchBlocks = Promise.all(missing.map(async (id) => {
       const after = precedingCursor(id)!;
       const page = await api.read({ collection, limit: 1, after, revision: head.document.revision });
       return page.records.find((row) => row.id === id);
     }));
+    const [fetched, changed] = await Promise.all([
+      fetchBlocks,
+      collection !== 'invoices' && previousRevision !== undefined
+        ? readChangedAddressedRows(api, collection, records, previousRevision, head.document.revision)
+        : null,
+    ]);
     if (fetched.some((row) => !row)) return null;
     for (const row of fetched) if (row) blocks.set(row.id, row);
     let addressedRows: WorkingRecord[] = [];
     if (collection !== 'invoices' && previousRevision !== undefined) {
       const spaces = collection === 'work' ? workAddressedSpaces : [addressedRecordSpaces.cells];
-      addressedRows = (await Promise.all(spaces.map(async ({ prefix, start }) => {
+      addressedRows = changed ?? (await Promise.all(spaces.map(async ({ prefix, start }) => {
         const rows: WorkingRecord[] = [];
         const matches = (row: WorkingRecord) => row.id.startsWith(prefix);
         let after: string | null = start;
