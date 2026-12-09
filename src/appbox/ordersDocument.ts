@@ -207,6 +207,17 @@ export class OrdersDocument {
   private catalogRole: DocSummary['role'] | undefined;
   private documentRole?: DocSummary['role'];
   private workspaceSessionRole?: DocSummary['workspaceSessionRole'];
+  private activeSessionHeader: number | null = null;
+  private activeSession?: {
+    document: DocSummary;
+    workspace: StoredWorkspace | null;
+    catalog: SupplierCatalog | null;
+    sourceUnavailable: boolean;
+    catalogReadOnly: boolean;
+    workspaceCatalog: boolean;
+    catalogRevision: number | null;
+    sourceConnected: boolean;
+  };
   private currentDocumentId?: string;
   private invoiceSnapshots = new Map<string, { revision: number | null; records: InvoiceHistoryRecord[] }>();
   private archiveInvoices = new Map<string, {
@@ -307,8 +318,26 @@ export class OrdersDocument {
     }
   }
 
-  async prepareSession() {
+  async prepareSession(reuseCatalogForCellChanges = false) {
     const snapshot = await this.load(false);
+    const header = payloadRevision(snapshot.records);
+    const active = this.activeSession;
+    if (reuseCatalogForCellChanges && active && snapshot.document.id === active.document.id &&
+        snapshot.document.role === active.document.role &&
+        snapshot.document.workspaceSessionRole === active.document.workspaceSessionRole &&
+        header === this.activeSessionHeader) {
+      let { workspace } = snapshot;
+      if (workspace && snapshot.orderBase) workspace = this.reconcileCellReviews(workspace, snapshot.orderBase, active.catalog);
+      if (workspace && !active.catalog && (active.sourceUnavailable || active.document.workspace)) {
+        const { supplierAssignments: _hidden, ...data } = workspace.data;
+        workspace = { ...workspace, data };
+      }
+      const session = { ...active, document: snapshot.document, workspace };
+      return { session, activate: () => {
+        this.savedWorkRevision = snapshot.document.revision;
+        this.activeSession = session;
+      } };
+    }
     const base = this.baseStore(snapshot.document);
     const linked = base ? null : await this.readSource();
     const source = linked && { id: linked.id, revision: linked.revision };
@@ -328,16 +357,18 @@ export class OrdersDocument {
       const { supplierAssignments: _hidden, ...data } = workspace.data;
       workspace = { ...workspace, data };
     }
-    const header = payloadRevision(snapshot.records);
+    const session = {
+      document: snapshot.document, workspace, catalog, sourceUnavailable,
+      catalogReadOnly: !owned || owned.document.role === 'view',
+      workspaceCatalog: Boolean(base),
+      catalogRevision,
+      sourceConnected: source !== null,
+    };
     return {
-      session: {
-        document: snapshot.document, workspace, catalog, sourceUnavailable,
-        catalogReadOnly: !owned || owned.document.role === 'view',
-        workspaceCatalog: Boolean(base),
-        catalogRevision,
-        sourceConnected: source !== null,
-      },
+      session,
       activate: () => {
+        this.activeSession = session;
+        this.activeSessionHeader = header;
         this.catalog = catalog;
         this.workspaceCatalog = Boolean(base);
         this.catalogRole = owned?.document.role;
@@ -566,12 +597,12 @@ export class OrdersDocument {
     return [...this.busyCells].some(id => this.cellKeys.get(id) === key);
   };
 
-  watchQuantities(onBusy: () => void, onChange: () => void) {
+  watchQuantities(onBusy: () => void, onChange: (scope: 'catalog' | 'work') => void) {
     const catalog = this.api.base?.watchChanges?.({
       revision: () => this.savedCatalogDocumentRevision,
       onChange: event => {
         if (event.role !== this.catalogRole || event.resync || event.changes.some(change => change.collection === 'catalog'))
-          onChange();
+          onChange('catalog');
       },
     });
     const work = this.api.watchChanges?.({
@@ -583,7 +614,7 @@ export class OrdersDocument {
           this.busyCells = busy;
           onBusy();
         }
-        if (event.revision !== this.savedWorkRevision || event.role !== this.documentRole) onChange();
+        if (event.revision !== this.savedWorkRevision || event.role !== this.documentRole) onChange('work');
       },
     });
     return { stop() { work?.stop(); catalog?.stop(); } };
@@ -660,7 +691,7 @@ export class OrdersDocument {
   }
 
   private acquireStock(stock: TransferStockAddress, onLost: (error: Error) => void) {
-    return this.waitForLease(() => beginQuantityEdit(this.api, stock, onLost)).catch((error: unknown) => {
+    return this.waitForLease(() => beginQuantityEdit(this.api, stock, onLost, this.lastWorkRead?.records)).catch((error: unknown) => {
       if (documentErrorCode(error) !== 'FIELD_BUSY') throw error;
       throw new Error('Сохраняется другое перемещение с тем же запасом. Повторите действие.');
     });
@@ -678,10 +709,9 @@ export class OrdersDocument {
     if (!this.api.beginEdit || !this.api.changes) throw new Error('Для редактирования общей базы обновите AppBox.');
     const previous = this.conditionSaves.get(change.field) ?? Promise.resolve();
     const saving = this.saves.run(() => previous.catch(() => undefined).then(async () => {
-      const opened = await this.load();
+      const opened = this.lastWorkRead ?? await this.load(false);
       const row = opened.records.find(item => item.id === payloadHeaderId);
-      if (!row || !opened.workspace || opened.document.role === 'view' || opened.document.workspaceSessionRole === 'view')
-        throw new Error('Сеанс доступен только для просмотра.');
+      if (!row) throw new Error('Сеанс доступен только для просмотра.');
       const address = { kind: 'transfer-condition' as const, field: change.field };
       let headerLost = false;
       let edit: FieldLease | undefined;
@@ -689,8 +719,10 @@ export class OrdersDocument {
         const header = await this.acquireWorkHeader(row, () => { headerLost = true; });
         let phase: string;
         try {
-          edit = await beginQuantityEdit(this.api, address, () => {});
-          const latest = await this.load();
+          edit = await beginQuantityEdit(this.api, address, () => {}, opened.records);
+          const latest = await this.load(false);
+          if (latest.document.role === 'view' || latest.document.workspaceSessionRole === 'view')
+            throw new Error('Сеанс доступен только для просмотра.');
           if (headerLost || !latest.workspace || latest.document.id !== opened.document.id) throw new WorkspaceConflictError();
           assertTransferPostingAvailable(latest.workspace.data.rebalance);
           phase = latest.value?.cellPhase ?? legacyCellPhase;
@@ -714,13 +746,9 @@ export class OrdersDocument {
   async beginQuantity(address: QuantityAddress, onLost: (error: Error) => void): Promise<QuantityEdit> {
     if (!this.api.beginEdit || !this.api.changes) throw new Error('Для редактирования общей базы обновите AppBox.');
     const reconcileReviews = address.kind === 'order' || address.kind === 'order-minimum';
-    const opened = await this.load(reconcileReviews);
+    const opened = this.lastWorkRead ?? await this.load(false);
     const row = opened.records.find(item => item.id === payloadHeaderId);
-    if (!row || !opened.workspace || opened.document.role === 'view' || opened.document.workspaceSessionRole === 'view')
-      throw new Error('Сеанс доступен только для просмотра.');
-    const { stock } = this.quantityValue(opened.workspace, address);
-    let openingStockLost = false;
-    const openingStock = stock && await this.acquireStock(stock, () => { openingStockLost = true; });
+    if (!row) throw new Error('Сеанс доступен только для просмотра.');
 
     // Opening a cell and publishing a new session snapshot use the same brief
     // lease. Once the cell is open, it protects the draft through confirmation.
@@ -729,13 +757,14 @@ export class OrdersDocument {
     let edit: FieldLease | undefined;
     try {
       publication = await this.acquireWorkHeader(row, () => { headerLost = true; });
-      edit = await beginQuantityEdit(this.api, address, onLost);
+      edit = await beginQuantityEdit(this.api, address, onLost, opened.records);
       const latest = await this.load(reconcileReviews);
-      if (headerLost || openingStockLost || !latest.workspace || latest.document.id !== opened.document.id)
+      if (latest.document.role === 'view' || latest.document.workspaceSessionRole === 'view')
+        throw new Error('Сеанс доступен только для просмотра.');
+      if (headerLost || !latest.workspace || latest.document.id !== opened.document.id)
         throw new WorkspaceConflictError();
       const phase = latest.value?.cellPhase ?? legacyCellPhase;
-      const { value, stock: currentStock } = this.quantityValue(latest.workspace, address);
-      if (currentStock && (!stock || quantityKey(currentStock) !== quantityKey(stock))) throw new WorkspaceConflictError();
+      const { value, stock } = this.quantityValue(latest.workspace, address);
       const cellEdit = edit;
       return {
         value,
@@ -747,20 +776,26 @@ export class OrdersDocument {
             return value;
           }
           const reserved = stock && await this.acquireStock(stock, () => {});
+          let stockSaved = false;
           try {
             const current = await this.load(reconcileReviews);
             if (!current.workspace || current.document.id !== latest.document.id ||
               (current.value?.cellPhase ?? legacyCellPhase) !== phase)
               throw Object.assign(new Error('Сеанс обновился. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
-            if (address.kind !== 'transfer-condition') await this.checkCatalog();
+            if (reconcileReviews) await this.checkCatalog();
             const base = current.value && joinWorkspace(current.value).data;
             const quantity = this.quantityValue(current.workspace, address, base ?? current.workspace.data);
             if (address.kind === 'transfer' && reserved && quantity.stock) {
+              // The previous editor may have committed against the donor just
+              // after the line lease expired and was granted to this editor.
+              if (quantity.value !== value || quantityKey(stock!) !== quantityKey(quantity.stock))
+                throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
               // The donor itself is the record that AppBox validates and writes.
               // The line token must still be valid before yielding the donor to a new editor.
               if (!this.api.editField) throw new Error('Для редактирования перемещений обновите AppBox.');
               await this.api.editField({ action: 'renew', token: cellEdit.token });
               await this.saveAddressedValue(reserved, stockPayload(reserved.record, phase, address.sourceLineId, quantity.encode(qty)));
+              stockSaved = true;
               await cellEdit.cancel().catch(() => undefined);
             } else {
               await this.saveAddressedValue(cellEdit, quantityPayload(address, phase, quantity.encode(qty)));
@@ -768,7 +803,7 @@ export class OrdersDocument {
             this.saves.acknowledge();
             return qty;
           } finally {
-            if (reserved) await reserved.cancel().catch(() => undefined);
+            if (reserved && !stockSaved) await reserved.cancel().catch(() => undefined);
           }
         }),
       };
@@ -777,7 +812,6 @@ export class OrdersDocument {
       throw error;
     } finally {
       await publication?.cancel().catch(() => undefined);
-      if (openingStock) await openingStock.cancel().catch(() => undefined);
     }
   }
 
@@ -792,7 +826,7 @@ export class OrdersDocument {
   }
 
   async save(
-    workspace: StoredWorkspace, expected: number, files: WorkspaceFile[], catalog?: SupplierCatalog, postingReservation?: true,
+    workspace: StoredWorkspace, expected: number, files: WorkspaceFile[], catalog?: SupplierCatalog, metadata?: 'transfer-posting' | 'transfer-selection',
   ) {
     const snapshot = await this.load(false);
     if (workspace.workspaceId !== snapshot.document.id ||
@@ -801,25 +835,37 @@ export class OrdersDocument {
       throw new WorkspaceConflictError();
     if (snapshot.workspace && activeTransferPosting(snapshot.workspace.data.rebalance)?.kind === 'invoiceHistory')
       assertTransferPostingAvailable(snapshot.workspace.data.rebalance);
-    await this.checkCatalog();
-    if (catalog && this.source)
-      throw new Error('Редактируйте подключённый справочник в его исходном документе AppBox.');
     const previous = snapshot.value;
-    if (postingReservation && previous?.workspace?.schemaVersion === 1 && workspace.data.rebalance.transferPosting) {
-      // The reservation only advances the revision and lease. Keep staged cell
-      // values and the stored purchasing basis intact until the final write.
+    if (metadata && previous?.workspace?.schemaVersion === 1) {
+      // The selected rows and posting lease are independent of addressed
+      // quantities. Keep the saved snapshot and the cell generation intact.
+      const saved = previous.workspace;
+      const isPosting = metadata === 'transfer-posting';
+      const posting = workspace.data.rebalance.transferPosting;
+      const rebalance = isPosting
+        ? { ...saved.data.rebalance, transferPosting: undefined }
+        : { ...saved.data.rebalance, selectedLineIds: workspace.data.rebalance.selectedLineIds };
+      const workflow = isPosting
+        ? { ...previous.transferWorkflow, transferPosting: posting }
+        : previous.transferWorkflow;
       try {
         this.savedHeader = await this.publishPayload('work', snapshot, {
           ...previous,
-          workspace: { ...previous.workspace, revision: workspace.revision, updatedAt: workspace.updatedAt },
-          transferWorkflow: { ...previous.transferWorkflow, transferPosting: workspace.data.rebalance.transferPosting },
-        }, this.api, () => this.checkQuantityBoundary(snapshot));
+          workspace: { ...saved, revision: workspace.revision, updatedAt: workspace.updatedAt,
+            data: { ...saved.data, rebalance } },
+          ...(workflow && { transferWorkflow: workflow }),
+        }, this.api, isPosting && posting ? () => this.checkQuantityBoundary(snapshot) : undefined);
+        if (this.activeSessionHeader === payloadRevision(snapshot.records)) this.activeSessionHeader = this.savedHeader;
       } catch (error) {
         if (isWriteConflict(error)) throw new WorkspaceConflictError();
         throw error;
       }
       return;
     }
+    await this.checkCatalog();
+    if (catalog && this.source)
+      throw new Error('Редактируйте подключённый справочник в его исходном документе AppBox.');
+
     const retainedIds = new Set(Object.values(workspace.data.rawImports).map((file) => file?.fileId));
     const previousFiles = previous?.files ?? [];
     let outgoing = previousFiles;

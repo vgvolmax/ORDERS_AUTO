@@ -84,7 +84,8 @@ export function TransferDrawer({
     lineId: string;
     anchor: HTMLButtonElement;
   } | null>(null);
-  const [quantityDrafts, setQuantityDrafts] = useState(new Map<string, string>());
+  const quantityDrafts = useRef(new Map<string, string>());
+  const [, updateQuantityDrafts] = useState(0);
   const [discardOpen, setDiscardOpen] = useState(false);
   const search = normalizeQuery(query);
   const rows = doc.lines.filter((line) => matchesQuery(line, search));
@@ -116,15 +117,15 @@ export function TransferDrawer({
     closeDirections(false);
   }
   function setQuantityDraft(lineId: string, value: string | undefined) {
-    setQuantityDrafts((drafts) => {
-      const next = new Map(drafts);
-      if (value === undefined) next.delete(lineId);
-      else next.set(lineId, value);
-      return next;
-    });
+    const drafts = quantityDrafts.current;
+    const wasDirty = drafts.has(lineId);
+    if (value === undefined) drafts.delete(lineId);
+    else drafts.set(lineId, value);
+    // AppBox's cell owns its text. The drawer only needs the dirty transition.
+    if (!editor || wasDirty !== (value !== undefined)) updateQuantityDrafts(n => n + 1);
   }
   const isUnsavedQuantity = (line: TransferDocumentLine) =>
-    line.decision === 'PROPOSED' && quantityDrafts.has(line.id);
+    line.decision === 'PROPOSED' && quantityDrafts.current.has(line.id);
   const unsavedQuantityCount = doc.lines.filter(isUnsavedQuantity).length;
   const hasUnsavedQuantities = unsavedQuantityCount > 0;
   const hiddenQuantityCount = unsavedQuantityCount - rows.filter(isUnsavedQuantity).length;
@@ -138,7 +139,8 @@ export function TransferDrawer({
     if (editor && runId) for (const line of doc.lines) {
       editor.cancel({ kind: 'transfer', runId, sourceLineId: line.sourceLineId });
     }
-    setQuantityDrafts(new Map());
+    quantityDrafts.current.clear();
+    updateQuantityDrafts(n => n + 1);
     setDiscardOpen(false);
   }
   useAppBoxDraft(hasUnsavedQuantities, discardQuantities);
@@ -437,7 +439,7 @@ export function TransferDrawer({
                   l.decision === 'PROPOSED' && onEditQuantity ? (
                     <TransferQuantityEditor
                       line={l}
-                      draft={quantityDrafts.get(l.id)}
+                      draft={quantityDrafts.current.get(l.id)}
                       disabled={disabled}
                       readOnly={replaced}
                       quantityDetails={quantityDetails}

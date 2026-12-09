@@ -147,10 +147,10 @@ export function stateFromWorkspace(w: StoredWorkspace): AppState {
   }
   return normalized;
 }
-function sameRebalanceData(previous: AppState, next: AppState): boolean {
+function sameRebalanceData(previous: AppState, next: AppState, ignoredField?: keyof AppState['rebalance']): boolean {
   const keys = new Set([...Object.keys(previous.rebalance), ...Object.keys(next.rebalance)]);
   return [...keys].every((key) =>
-    rebalanceViewKeys.some((viewKey) => viewKey === key) ||
+    key === ignoredField || rebalanceViewKeys.some((viewKey) => viewKey === key) ||
     previous.rebalance[key as keyof AppState['rebalance']] === next.rebalance[key as keyof AppState['rebalance']],
   );
 }
@@ -194,7 +194,7 @@ export function createWorkspaceSession({
       storageError: state.storageError ?? null,
     };
   }
-  async function persist(patch: StatePatch, previous: AppState, postingToken?: string, postingReservation?: true): Promise<void> {
+  async function persist(patch: StatePatch, previous: AppState, postingToken?: string, postingReservation = false): Promise<void> {
     const update = typeof patch === 'function' ? patch(previous) : patch;
     if (!Object.keys(update).length) return;
     const viewOnly = Object.keys(update).every((key) =>
@@ -330,6 +330,12 @@ export function createWorkspaceSession({
         }
       }
     }
+    const sharedMetadata = postingReservation ? 'transfer-posting' :
+      Object.keys(update).length === 1 && update.rebalance &&
+      previous.rebalance.selectedLineIds !== next.rebalance.selectedLineIds &&
+      next.catalog === previous.catalog &&
+      sameRebalanceData(previous, next, 'selectedLineIds')
+        ? 'transfer-selection' : undefined;
     reusePurchasingProjection(previous, next);
     const stored = workspaceFromState(next);
     if (replaced && previous.workspaceRevision >= 0)
@@ -348,7 +354,7 @@ export function createWorkspaceSession({
         reuseSources: !replaced && !minMaxChanged && !previous.minMaxBranchNamesRepaired && next.suppliers === previous.suppliers &&
           next.minMaxIssues === previous.minMaxIssues && next.supplierIssues === previous.supplierIssues,
         updateView: viewChanged || replaced || previous.workspaceRevision < 0,
-        ...(postingReservation && { postingReservation }),
+        ...(sharedMetadata && { sharedMetadata }),
         ...(viewChanged && !replaced && previous.workspaceRevision >= 0
           ? { previousView: workspaceView(previous) }
           : {}),
@@ -401,7 +407,7 @@ export function createWorkspaceSession({
             // or another tab took over after expiration.
             await persist({
               rebalance: { ...state.rebalance, transferPosting: undefined },
-            }, state, activeTransferPosting(state.rebalance)?.token).catch(() => undefined);
+            }, state, activeTransferPosting(state.rebalance)?.token, true).catch(() => undefined);
           }
           throw error;
         }

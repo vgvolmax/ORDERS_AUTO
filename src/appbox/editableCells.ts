@@ -78,12 +78,17 @@ export function readQuantityCell(row: WorkingRecord): QuantityCell {
   return cell;
 }
 
-export function beginQuantityEdit(api: WorkingDocumentStore, address: CellAddress, onLost: (error: Error) => void) {
+export function beginQuantityEdit(
+  api: WorkingDocumentStore,
+  address: CellAddress,
+  onLost: (error: Error) => void,
+  knownRecords?: readonly WorkingRecord[],
+) {
   const key = quantityKey(address);
   const space = address.kind === 'transfer-condition' ? 'conditions'
     : address.kind === 'order' || address.kind === 'transfer' ? 'cells' : 'workspace';
   return beginAddressedEdit(api, 'work', key, JSON.stringify({ address, phase: null, value: null } satisfies QuantityCell),
-    row => quantityKey(readQuantityCell(row).address) === key, onLost, space);
+    row => quantityKey(readQuantityCell(row).address) === key, onLost, space, knownRecords);
 }
 
 function snapshotReviewIds(data: WorkspaceData) {
@@ -204,12 +209,24 @@ export function stockPayload(record: WorkingRecord, phase: string, sourceLineId:
 }
 
 // A published snapshot contains the folded values. Keep the latest confirmed
-// cell revision until another save advances it, so open clients can compare it.
+// revision and a small set of reusable records; the new cell phase makes their
+// old values inert. Bound both the document space and the number of records.
+const reusableCellLimit = 128;
+const reusableCellBytes = 64 * 1024;
+
 export function foldedQuantityRecords(rows: readonly WorkingRecord[]) {
-  const cells = rows.filter(row => isAddressedRecord(row.id));
-  let latest: WorkingRecord | undefined;
-  for (const cell of cells) {
-    if (readQuantityCell(cell).value && (!latest || cell.revision > latest.revision)) latest = cell;
-  }
-  return cells.filter(cell => cell !== latest);
+  const cells = rows.filter(row => isAddressedRecord(row.id))
+    .sort((a, b) => b.revision - a.revision);
+  const latest = cells.find(cell => readQuantityCell(cell).value);
+  let kept = 0;
+  let bytes = 0;
+  const encoder = new TextEncoder();
+  return cells.filter(cell => {
+    if (cell === latest) return false;
+    const size = encoder.encode(JSON.stringify(cell.values.payload)).byteLength + 128;
+    if (kept === reusableCellLimit || bytes + size > reusableCellBytes) return true;
+    kept++;
+    bytes += size;
+    return false;
+  });
 }
