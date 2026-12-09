@@ -275,23 +275,25 @@ export function App() {
     let current = true;
     let checking: Promise<void> | undefined;
     let sourceCheckAt = 0;
-    const busy = () => !current || owner !== session.current || pendingWrites.current !== 0;
+    const busy = (workChanged: boolean) => !current || owner !== session.current ||
+      (!workChanged && pendingWrites.current !== 0);
     const check = async (forceSource = false, workChanged = false) => {
-      if (busy() || (checking && !workChanged)) return;
+      if (busy(workChanged) || (checking && !workChanged)) return;
       while (checking) await checking;
-      if (busy()) return;
+      if (busy(workChanged)) return;
       const task = (async () => {
         try {
           const checkSource = forceSource || (!workChanged && Date.now() - sourceCheckAt >= 8000);
           if (checkSource) sourceCheckAt = Date.now();
           const changed = workChanged || await shared.hasUpdate(checkSource);
-          if (busy()) return;
+          if (busy(workChanged)) return;
           if (changed) {
             let deferred = true;
+            // Confirmed cell writes refresh after already queued workspace writes.
             await owner.synchronize(async () => {
-              if (busy()) return null;
+              if (busy(workChanged)) return null;
               const prepared = await shared.prepareSession(!checkSource);
-              if (busy()) return null;
+              if (busy(workChanged)) return null;
               const next = stateFromRemote(prepared.session);
               const saved = owner.getState();
               if (next.workspaceId !== saved.workspaceId ||
