@@ -50,7 +50,7 @@ export function routeRules(
   }
   return rules;
 }
-export function assertConfig(config: RebalanceConfig): void {
+export function assertConfig(config: RebalanceConfig) {
   if (
     !['BELOW_MIN', 'BELOW_MAX'].includes(config.recipientTrigger) ||
     !Number.isFinite(config.receiverPct) ||
@@ -82,7 +82,7 @@ export function assertConfig(config: RebalanceConfig): void {
       ![2, 3].includes(stockException.multiplier))
   )
     throw new RebalanceError('INVALID_CONFIG');
-  routeRules(config);
+  return routeRules(config);
 }
 export function routeAllows(
   config: Pick<RebalanceConfig, 'routeConfig'>,
@@ -100,8 +100,7 @@ export function routeAllows(
   );
 }
 export function rebalanceConfigFingerprint(config: RebalanceConfig): string {
-  assertConfig(config);
-  const pairs = [...routeRules(config)]
+  const pairs = [...assertConfig(config)]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, r]) => {
       const [a] = JSON.parse(key) as string[];
@@ -179,6 +178,7 @@ export function validateAcceptedLedger(
     snapshot.stocks.map((s) => [stockKey(s.skuCode, s.branchId), s]),
   );
   const skus = new Map(snapshot.skus.map((s) => [s.skuCode, s]));
+  const configRoutes = new Map<RebalanceConfig, ReturnType<typeof routeRules>>();
   const issues: RebalanceIssue[] = [];
   const ids = new Set<string>(),
     sources = new Set<string>(),
@@ -213,8 +213,12 @@ export function validateAcceptedLedger(
     const from = stocks.get(stockKey(t.skuCode, t.fromBranchId)),
       to = stocks.get(stockKey(t.skuCode, t.toBranchId)),
       sku = skus.get(t.skuCode);
+    let rules = configRoutes.get(t.acceptedConfig);
     try {
-      assertConfig(t.acceptedConfig);
+      if (!rules) {
+        rules = assertConfig(t.acceptedConfig);
+        configRoutes.set(t.acceptedConfig, rules);
+      }
     } catch {
       issue(t, 'Некорректные сохранённые условия');
       continue;
@@ -226,7 +230,7 @@ export function validateAcceptedLedger(
       t.fromBranchId === t.toBranchId ||
       !isStepQuantity(t.qty, sku.quantityStep) ||
       (t.originalQty !== undefined && !isStepQuantity(t.originalQty, sku.quantityStep)) ||
-      !routeAllows(t.acceptedConfig, t.fromBranchId, t.toBranchId)
+      !routeAllows(t.acceptedConfig, t.fromBranchId, t.toBranchId, rules)
     ) {
       issue(t, 'Недопустимы количество, шаг, стороны или маршрут');
       continue;

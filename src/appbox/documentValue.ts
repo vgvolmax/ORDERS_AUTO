@@ -278,7 +278,7 @@ async function blockBytesOf(row: PayloadRow) {
   return bytes;
 }
 
-type DecodedSections = Map<string | null, { ids: string[]; json: string }>;
+type DecodedSections = Map<string | null, { ids: string[]; json: string; value: unknown }>;
 const decodedSections = new WeakMap<object, DecodedSections>();
 
 async function decode<T>(
@@ -312,8 +312,8 @@ async function decode<T>(
         parts.push(reader.decode());
         json = parts.join('');
       }
-      sectionsRead?.set(name, { ids, json });
-      const value: unknown = JSON.parse(json);
+      const value: unknown = cached?.json === json ? cached.value : JSON.parse(json);
+      sectionsRead?.set(name, { ids, json, value });
       if (name === null) return value as T;
       entries.push([name, value]);
     }
@@ -348,7 +348,20 @@ function recordBytes(payload: string): number {
   return valueBytes + '{"payload":}'.length + '{"payload":9007199254740991}'.length;
 }
 
-function serializedSections(value: unknown): Array<[string | null, string]> {
+function serializedSections(
+  value: unknown, collection: Collection, previous?: DecodedSections,
+): Array<[string | null, string]> {
+  if (collection === 'work' && value && typeof value === 'object' &&
+      'workspace' in value && 'files' in value && Array.isArray(value.files)) {
+    // The work payload is a plain DTO. Large immutable sections such as the raw
+    // imports can keep their previous JSON when only the working state changes.
+    return Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+      .flatMap(([name, section]) => {
+        const cached = previous?.get(name);
+        const json = cached && cached.value === section ? cached.json : JSON.stringify(section);
+        return json === undefined ? [] : [[name, json]];
+      });
+  }
   const json = JSON.stringify(value);
   if (json === undefined) throw new Error('Рабочее значение AppBox должно поддерживать JSON.');
   // Split the serialized representation so other large top-level fields stay reusable
@@ -369,7 +382,7 @@ async function prepare(
   const sections: Section[] = [];
   const previousIds = new Map(previous?.header.sections);
   const records = new Map(current.map(row => [row.id, row]));
-  for (const [name, json] of serializedSections(value)) {
+  for (const [name, json] of serializedSections(value, collection, previous?.sections)) {
     const savedIds = previousIds.get(name);
     if (savedIds && !(fixedWorkspace && name === 'workspace') && previous?.sections?.get(name)?.json === json) {
       sections.push([name, savedIds]);
@@ -465,6 +478,12 @@ export async function readUpdatedPayload<T>(
   api: Pick<WorkingDocumentBridge, 'read' | 'changes'>, collection: Collection, previous: PayloadSnapshot<T>,
 ): Promise<PayloadSnapshot<T>> {
   const rows = await updatedRecords(api, collection, previous.records, previous.document.id, 8, api.changes ? previous.document.revision : undefined);
+  if (rows.records === previous.records) {
+    const result = { ...rows, value: previous.value };
+    const sections = decodedSections.get(previous);
+    if (sections) decodedSections.set(result, sections);
+    return result;
+  }
   return decodedSnapshot<T>(rows, undefined, previous);
 }
 
@@ -476,6 +495,7 @@ async function updatedRecords(
     const head = await api.read({ collection, limit: 1 });
     const first = head.records[0];
     if (head.document.id !== documentId || first?.id !== payloadHeaderId) return null;
+    if (previousRevision === head.document.revision) return { document: head.document, records };
     const ids = [...chunkIds(parseHeader(first.values.payload))];
     const blocks = new Map(records.map((record) => [record.id, record]));
     const missing = ids.filter((id) => !blocks.has(id));
@@ -490,28 +510,25 @@ async function updatedRecords(
     for (const row of fetched) if (row) blocks.set(row.id, row);
     let addressedRows: WorkingRecord[] = [];
     if (collection !== 'invoices' && previousRevision !== undefined) {
-      if (previousRevision === head.document.revision) addressedRows = records.filter(row => isAddressedRecord(row.id));
-      else {
-        const spaces = collection === 'work' ? workAddressedSpaces : [addressedRecordSpaces.cells];
-        addressedRows = (await Promise.all(spaces.map(async ({ prefix, start }) => {
-          const rows: WorkingRecord[] = [];
-          const matches = (row: WorkingRecord) => row.id.startsWith(prefix);
-          let after: string | null = start;
-          const seen = new Set<string>();
-          let limit = records.some(matches) ? 50 : 1;
-          while (after) {
-            demandProgress(seen, after);
-            const page = await api.read({ collection, after, limit, revision: head.document.revision });
-            for (const row of page.records) {
-              if (!matches(row)) break;
-              rows.push(row);
-            }
-            after = page.records.every(matches) ? page.next : null;
-            limit = 50;
+      const spaces = collection === 'work' ? workAddressedSpaces : [addressedRecordSpaces.cells];
+      addressedRows = (await Promise.all(spaces.map(async ({ prefix, start }) => {
+        const rows: WorkingRecord[] = [];
+        const matches = (row: WorkingRecord) => row.id.startsWith(prefix);
+        let after: string | null = start;
+        const seen = new Set<string>();
+        let limit = records.some(matches) ? 50 : 1;
+        while (after) {
+          demandProgress(seen, after);
+          const page = await api.read({ collection, after, limit, revision: head.document.revision });
+          for (const row of page.records) {
+            if (!matches(row)) break;
+            rows.push(row);
           }
-          return rows;
-        }))).flat();
-      }
+          after = page.records.every(matches) ? page.next : null;
+          limit = 50;
+        }
+        return rows;
+      }))).flat();
     }
     return { document: head.document, records: [first, ...ids.map((id) => blocks.get(id)!), ...addressedRows] };
   });

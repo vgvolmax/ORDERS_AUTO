@@ -1486,6 +1486,11 @@ test('preserves the transfer draft after a colleague replaces the calculation', 
   const draft = String(Number(original) - 1);
   await qty.click();
   await expect(qty).toBeEditable();
+  const field = (await qty.boundingBox())!;
+  const save = (await drawer.getByRole('button', { name: 'Сохранить · Количество SKU1', exact: true }).boundingBox())!;
+  const cancel = (await drawer.getByRole('button', { name: 'Отменить · Количество SKU1', exact: true }).boundingBox())!;
+  expect(field.x + field.width).toBeLessThanOrEqual(save.x);
+  expect(save.x + save.width).toBeLessThanOrEqual(cancel.x);
   await qty.fill(draft);
   await expect(page.locator('html')).toHaveAttribute('data-invoice-draft','true');
   await expect(drawer.getByText('Сохраните или отмените правки количества.',{exact:true})).toBeVisible();

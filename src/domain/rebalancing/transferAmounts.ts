@@ -5,6 +5,7 @@ import {
   stockKey,
   type RebalanceConfig,
   type RebalanceSnapshot,
+  type RebalanceStock,
   type RebalanceTransfer,
 } from './types';
 
@@ -40,16 +41,20 @@ export function getAmountExemptDonors(
   if (!exception?.enabled || !getTransferAmountFilter(config).enabled) return donors;
 
   for (const row of snapshot.stocks) {
-    if (row.max === null) continue;
     const key = stockKey(row.skuCode, row.branchId);
-    const [stock, reserved, max] = integerWeights([
-      row.stock,
-      outgoing.get(key) ?? 0,
-      row.max,
-    ]) as [bigint, bigint, bigint];
-    if (stock - reserved > BigInt(exception.multiplier) * max) donors.add(key);
+    if (stockExceedsAmountException(row, outgoing.get(key) ?? 0, exception.multiplier)) donors.add(key);
   }
   return donors;
+}
+
+export function stockExceedsAmountException(
+  row: Pick<RebalanceStock, 'stock' | 'max'>,
+  reserved: number,
+  multiplier: number,
+): boolean {
+  if (row.max === null) return false;
+  const [stock, outgoing, max] = integerWeights([row.stock, reserved, row.max]) as [bigint, bigint, bigint];
+  return stock - outgoing > BigInt(multiplier) * max;
 }
 
 export const transferSkuKey = (

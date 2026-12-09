@@ -132,21 +132,16 @@ export function purchasingWithPostedTransfers(state: AppState, demand: PricedDem
   return buildPurchaseDemand(demand, state.rebalance.accepted, purchaseRegistry(state));
 }
 
-function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
-  if (!state.minMax || !state.supplierAssignments) return null;
-  const skuCodes = state.minMax.skus.map(sku => sku.code);
-  const resolutions = resolveAssignments(state);
-  const demand = priceDemandFromMinMax(
-    calculateDemand(state.minMax),
-    state.minMax.skus,
-    resolutions,
-  );
-  const registry = purchaseRegistry(state);
+export function getRebalanceSnapshot(state: AppState) {
+  const { minMax } = state;
+  if (!minMax || (!state.supplierAssignments && !state.catalog)) return null;
+  const cached = purchasingCache.get(state)?.basis.data;
+  if (cached?.snapshot) return { quantityPolicies: cached.quantityPolicies, snapshot: cached.snapshot };
   const quantityPolicies = resolveQuantityPolicies(state);
   const snapshot = createRebalanceSnapshot({
     snapshotId: state.snapshotId,
-    dataset: state.minMax,
-    branchRegistry: registry,
+    dataset: minMax,
+    branchRegistry: purchaseRegistry(state),
     skuPolicies: quantityPolicies,
     sourceIssues: state.minMaxIssues,
   });
@@ -167,6 +162,20 @@ function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
       ...legacyIssues,
     ];
   }
+  return { quantityPolicies, snapshot };
+}
+
+function buildPurchasingBasis(state: AppState): PurchasingBasis | null {
+  if (!state.minMax || !state.supplierAssignments) return null;
+  const skuCodes = state.minMax.skus.map(sku => sku.code);
+  const resolutions = resolveAssignments(state);
+  const demand = priceDemandFromMinMax(
+    calculateDemand(state.minMax),
+    state.minMax.skus,
+    resolutions,
+  );
+  const registry = purchaseRegistry(state);
+  const { quantityPolicies, snapshot } = getRebalanceSnapshot(state)!;
   const purchaseDemand = buildPurchaseDemand(
     demand,
     appliedTransfers(state.rebalance),

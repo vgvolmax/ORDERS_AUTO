@@ -1,6 +1,6 @@
 import type { AppState } from './appStore';
 import { freezeAcceptedDocuments } from './acceptedDocumentContext';
-import { derive, purchasingWithPostedTransfers } from './selectors';
+import { derive, getRebalanceSnapshot, purchasingWithPostedTransfers } from './selectors';
 import { hasIncompatibleTransferQuantities } from './quantityPolicies';
 import {
   ALGORITHM_VERSION,
@@ -35,8 +35,8 @@ export function createProposal(state: AppState): RebalanceProposal {
 }
 
 function editableTransfer(state: AppState, sourceLineId: string) {
-  const derived = derive(state);
-  const snapshot = derived.snapshot?.snapshot;
+  const report = getRebalanceSnapshot(state)?.snapshot;
+  const snapshot = report?.snapshot;
   const { proposal, accepted, rejectedLineIds, config } = state.rebalance;
   const line = proposal?.transfers.find((t) => t.sourceLineId === sourceLineId);
   if (
@@ -44,7 +44,7 @@ function editableTransfer(state: AppState, sourceLineId: string) {
     proposal.snapshotId !== snapshot.snapshotId ||
     proposal.algorithmVersion !== ALGORITHM_VERSION ||
     proposal.participationFingerprint !== branchParticipationFingerprint(snapshot.branches) ||
-    hasIncompatibleTransferQuantities([line], derived.snapshot!.issues)
+    hasIncompatibleTransferQuantities([line], report.issues)
   ) throw new RebalanceError('STALE_PROPOSAL');
   const input: TransferQuantityInput = { snapshot, proposal, accepted, rejectedLineIds, config };
   return { input, line };

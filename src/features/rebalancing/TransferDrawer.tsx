@@ -169,16 +169,16 @@ export function TransferDrawer({
       !acceptedRows.includes(l),
   ).length;
   const hasProposals = doc.lines.some((l) => l.decision !== 'ACCEPTED');
-  const routeSelected = eligible.filter((line) => line.selected).map((line) => line.sourceLineId);
-  const hiddenSelectedCount = doc.lines.filter((line) => line.decision === 'PROPOSED' && line.selected).length
-    - routeSelected.length;
+  const selectedIds = new Set(selected);
+  const routeSelected = eligible.filter(line => selectedIds.has(line.sourceLineId)).map(line => line.sourceLineId);
+  const summary = summarizeTransferDocuments([doc], selectedIds);
+  const hiddenSelectedCount = summary.selectedCount - routeSelected.length;
   const acceptLabel = query.trim()
     ? `Принять выбранные по фильтру (${routeSelected.length})`
     : `Принять выбранные в перемещении (${routeSelected.length})`;
   const disabled = stale || replaced || busy || readOnly;
-  const summary = summarizeTransferDocuments([doc]);
   const selectedAmount = summarizeTransferDocuments([
-    { ...doc, lines: eligible.filter((line) => line.selected) },
+    { ...doc, lines: eligible.filter(line => selectedIds.has(line.sourceLineId)) },
   ]).totalAmount;
   const revokeAmount = summarizeTransferDocuments([
     {
@@ -264,7 +264,7 @@ export function TransferDrawer({
                 type="checkbox"
                 aria-label="Выбрать все предложения по поиску"
                 checked={
-                  eligible.length > 0 && eligible.every((line) => line.selected)
+                  eligible.length > 0 && routeSelected.length === eligible.length
                 }
                 disabled={disabled || !eligible.length}
                 onChange={(e) => {
@@ -359,7 +359,7 @@ export function TransferDrawer({
                         '→',
                         doc.toName,
                       ].join(' ')}
-                      checked={l.selected}
+                      checked={selectedIds.has(l.sourceLineId)}
                       disabled={disabled || l.decision === 'REJECTED'}
                       onChange={(e) =>
                         onSelection(

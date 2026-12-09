@@ -15,10 +15,18 @@ import { derive } from '../../src/app/selectors';
 import { RebalancingPage } from '../../src/features/rebalancing/RebalancingPage';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 
-it.each([false, true])(
-  'accept click waits for pending selection persistence; failed selection=%s',
-  async (failSelection) => {
+it.each([
+  { failSelection: false, rapidClicks: false },
+  { failSelection: true, rapidClicks: false },
+  { failSelection: false, rapidClicks: true },
+])(
+  'accept waits for the saved selection ($failSelection, $rapidClicks)',
+  async ({ failSelection, rapidClicks }) => {
     const initial = rebalanceAppState();
+    if (rapidClicks) {
+      initial.minMax!.skus.push({ ...initial.minMax!.skus[0]!, code: 'SKU2' });
+      initial.minMax!.branchStocks.push(...initial.minMax!.branchStocks.map(row => ({ ...row, skuCode: 'SKU2' })));
+    }
     initial.rebalance.proposal = createProposal(initial);
     initial.rebalance.tab = 'results';
     let release!: () => void;
@@ -81,8 +89,14 @@ it.each([false, true])(
       }),
     );
     await waitFor(() => expect(saves).toBe(1));
+    if (rapidClicks) {
+      const row = within(drawer).getByRole('checkbox', { name: /Выбрать перемещение SKU2/ });
+      for (let i = 0; i < 5; i++) fireEvent.click(row);
+      expect(row).toBeChecked();
+      expect(saves).toBe(1);
+    }
     const accept = within(drawer).getByRole('button', {
-      name: 'Принять выбранные в перемещении (1)',
+      name: `Принять выбранные в перемещении (${rapidClicks ? 2 : 1})`,
     });
     expect(accept).toBeEnabled();
     expect(session.getState().rebalance.accepted).toEqual([]);
@@ -104,11 +118,12 @@ it.each([false, true])(
       const dialog = await screen.findByRole('dialog', {
         name: 'Принять выбранные перемещения',
       });
+      expect(saves).toBe(rapidClicks ? 2 : 1);
       fireEvent.click(
         within(dialog).getByRole('button', { name: 'Принять перемещения' }),
       );
       await waitFor(() =>
-        expect(session.getState().rebalance.accepted).toHaveLength(1),
+        expect(session.getState().rebalance.accepted).toHaveLength(rapidClicks ? 2 : 1),
       );
       expect(
         derive(session.getState()).purchaseDemand.find(
