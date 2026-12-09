@@ -324,8 +324,10 @@ export class OrdersDocument {
       : storedCatalog ? { ...storedCatalog, revision: catalogRevision ?? storedCatalog.revision }
         : personalCatalog ? snapshot.value?.catalog ?? null : null;
     if (workspace && snapshot.orderBase) workspace = this.reconcileCellReviews(workspace, snapshot.orderBase, catalog);
-    if (!catalog && (sourceUnavailable || snapshot.document.workspace) && workspace)
-      delete workspace.data.supplierAssignments;
+    if (!catalog && (sourceUnavailable || snapshot.document.workspace) && workspace) {
+      const { supplierAssignments: _hidden, ...data } = workspace.data;
+      workspace = { ...workspace, data };
+    }
     const header = payloadRevision(snapshot.records);
     return {
       session: {

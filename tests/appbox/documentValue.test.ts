@@ -596,6 +596,20 @@ test('finds an existing legacy report past a damaged archive and uses a content 
   expect(created[1]).toBe(created[0]);
 });
 
+it('keeps saved supplier assignments intact when the linked catalog is unavailable', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.state.linked = false;
+  const bridge = new OrdersDocument(doc.api);
+  const state = rebalanceAppState();
+  const stored = workspaceFromState({ ...state, workspaceId: 'doc', workspaceRevision: 1 });
+  doc.seed(await seedPayload('work', { workspace: stored, files: [], catalog: null, catalogSource: 'old-source' }));
+
+  const session = await bridge.loadSession();
+  expect(session.sourceUnavailable).toBe(true);
+  expect(session.workspace?.data.supplierAssignments).toBeUndefined();
+  expect((await bridge.load()).workspace?.data.supplierAssignments).toEqual(stored.data.supplierAssignments);
+});
+
 it('reserves transfer posting without folding addressed quantities or changing their phase', async () => {
   const doc = memoryDocument('doc', true);
   doc.state.linked = false;
