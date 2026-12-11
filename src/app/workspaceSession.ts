@@ -160,6 +160,12 @@ function hasViewChanges(previous: AppState, next: AppState): boolean {
     rebalanceViewKeys.some((key) => next.rebalance[key] !== previous.rebalance[key]);
 }
 
+export function isOlderWorkspaceVersion(candidate: AppState, current: AppState) {
+  return candidate.workspaceRevision < current.workspaceRevision ||
+    (candidate.workspaceRevision === current.workspaceRevision &&
+      (candidate.appBoxQuantityRevision ?? 0) < (current.appBoxQuantityRevision ?? 0));
+}
+
 export function createWorkspaceSession({
   initial,
   save,
@@ -455,7 +461,7 @@ export function createWorkspaceSession({
         const latest = await load();
         if (!latest || latest.workspaceId !== state.workspaceId ||
             (latest.snapshotId !== state.snapshotId && state.workspaceRevision >= 0) ||
-            latest.workspaceRevision < state.workspaceRevision) return;
+            isOlderWorkspaceVersion(latest, state)) return;
         state = adoptLatest(latest);
         publish(state);
       });
@@ -475,7 +481,7 @@ export function createWorkspaceSession({
             const latest = await loadLatest();
             if (!latest || latest.workspaceId !== previous.workspaceId ||
                 latest.snapshotId !== previous.snapshotId ||
-                latest.workspaceRevision < previous.workspaceRevision ||
+                isOlderWorkspaceVersion(latest, previous) ||
                 (latest.workspaceRevision === previous.workspaceRevision &&
                   latest.appBoxQuantityRevision === previous.appBoxQuantityRevision &&
                   latest.catalog?.revision === previous.catalog?.revision)) throw error;
