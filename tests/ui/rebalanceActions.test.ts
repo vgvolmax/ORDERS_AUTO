@@ -6,6 +6,8 @@ import {
   prepareOrderRecalculation,
   prepareAcceptedChange,
   prepareTransferQuantityEdit,
+  prepareTransferSelection,
+  transferQuantitiesMatch,
   validateTransferRestoration,
 } from '../../src/app/rebalanceActions';
 import { seedSupplierAssignments } from '../../src/domain/supplierAssignments';
@@ -60,6 +62,42 @@ function state() {
   return s;
 }
 describe('durable accepted transfer app commands', () => {
+  it('refuses to post a different transfer quantity than the operator reviewed', () => {
+    const current = state();
+    const line = current.rebalance.proposal!.transfers[0]!;
+    const expectedQuantities = new Map([[line.sourceLineId, line.qty]]);
+    expect(transferQuantitiesMatch(current, expectedQuantities)).toBe(true);
+    const changed = { ...current, ...prepareTransferQuantityEdit(current, line.sourceLineId, line.qty - 1) };
+    expect(transferQuantitiesMatch(changed, expectedQuantities)).toBe(false);
+    expect(() => prepareAcceptedChange(changed, {
+      kind: 'accept', ids: [line.sourceLineId], expectedRevision: 0, expectedQuantities,
+    })).toThrow(/REVISION_CONFLICT/);
+    expect(changed.rebalance.accepted).toEqual([]);
+  });
+
+  it('preserves independent selections by three editors of the same proposal', async () => {
+    const initial = state();
+    initial.workspaceRevision = 1;
+    const proposal = initial.rebalance.proposal!;
+    const first = proposal.transfers[0]!;
+    proposal.transfers = ['a', 'b', 'c'].map(sourceLineId => ({ ...first, sourceLineId }));
+    let stored = structuredClone(initial);
+    const sessions = proposal.transfers.map(() => createWorkspaceSession({
+      initial: structuredClone(initial),
+      publish() {},
+      async save(value, expected) {
+        if (expected !== stored.workspaceRevision) throw new WorkspaceConflictError();
+        stored = stateFromWorkspace(value);
+      },
+      loadLatest: async () => structuredClone(stored),
+    }));
+    await Promise.all(sessions.map((session, index) => session.commit(
+      current => prepareTransferSelection(current, proposal.runId, new Map([[proposal.transfers[index]!.sourceLineId, true]])),
+      (_before, latest) => expect(latest.rebalance.proposal?.runId).toBe(proposal.runId),
+    )));
+    expect([...stored.rebalance.selectedLineIds].sort()).toEqual(['a', 'b', 'c']);
+    expect(stored.workspaceRevision).toBe(4);
+  });
   it('posts atomically and updates orders only on explicit recalculation', async () => {
     const initial = state(),
       line = initial.rebalance.proposal!.transfers[0]!,

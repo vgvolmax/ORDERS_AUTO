@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 /** Immediate editing feedback; the workspace remains the committed business state. */
 export function useDurableDraft<T>(
@@ -6,30 +6,21 @@ export function useDurableDraft<T>(
   identity: string,
   write: (next: T) => Promise<void>,
 ): [T, (next: T, persist?: (next: T) => Promise<void>) => Promise<void>] {
-  const [draft, setDraft] = useState(value);
-  const latest = useRef(value),
-    owner = useRef(identity),
-    pending = useRef(0),
-    sequence = useRef(0);
-  latest.current = value;
-  owner.current = identity;
+  const [draft, setDraft] = useState<{ identity: string; value: T }>();
+  const owner = useRef({ pending: 0, sequence: 0 });
   useLayoutEffect(() => {
-    pending.current = 0;
-    sequence.current++;
-    setDraft(value);
+    owner.current = { pending: 0, sequence: 0 };
+    setDraft(undefined);
   }, [identity]);
-  useEffect(() => {
-    if (pending.current === 0) setDraft(value);
-  }, [value]);
   function change(next: T, persist = write) {
-    const revision = ++sequence.current,
-      generation = identity;
-    pending.current++;
-    setDraft(next);
+    const generation = owner.current;
+    const revision = ++generation.sequence;
+    generation.pending++;
+    setDraft({ identity, value: next });
     const finish = (failed: boolean) => {
       if (generation !== owner.current) return;
-      pending.current--;
-      if (failed && revision === sequence.current) setDraft(latest.current);
+      generation.pending--;
+      if (generation.pending === 0 || (failed && revision === generation.sequence)) setDraft(undefined);
     };
     let operation: Promise<void>;
     try {
@@ -45,5 +36,5 @@ export function useDurableDraft<T>(
     );
     return operation;
   }
-  return [draft, change];
+  return [draft?.identity === identity ? draft.value : value, change];
 }
