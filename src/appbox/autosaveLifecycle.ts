@@ -45,17 +45,23 @@ export function createAutosaveLifecycle() {
     let wake: (() => void) | undefined;
     let stopped = false;
     async function verify(): Promise<SaveOutcome> {
-      await Promise.all([...receipts].map((retry) => retry()));
-      if (!stopped && active && !receipts.size) {
+      while (!stopped) {
+        const pending = [...receipts];
+        if (pending.length) {
+          await Promise.all(pending.map(retry => retry()));
+          if (pending.some(retry => receipts.has(retry))) return unknown;
+          continue;
+        }
+        if (!active) return failure ? { status: 'failed', message: failure.slice(0, 500) } : { status: 'confirmed' };
         await new Promise<void>((resolve) => {
           wake = () => {
             if (stopped || !active || receipts.size) resolve();
           };
           listeners.add(wake);
         });
+        if (wake) listeners.delete(wake);
       }
-      if (active || receipts.size) return unknown;
-      return failure ? { status: 'failed', message: failure.slice(0, 500) } : { status: 'confirmed' };
+      return unknown;
     }
     try {
       // AppBox stops waiting after five seconds. Longer writes remain in the window.

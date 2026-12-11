@@ -89,3 +89,18 @@ it('keeps a slow operation pending if the host cannot wait for the whole request
     vi.useRealTimers();
   }
 });
+
+it('checks a receipt that becomes available during the host save check', async () => {
+  const { saves, handlers } = connected();
+  const network = waitFor<void>();
+  const replay = vi.fn(async () => 21);
+  const operation = saves.run(async () => {
+    await network.promise;
+    return saves.awaitReceipt(replay);
+  });
+  const check = handlers.save();
+  network.resolve();
+  await expect(check).resolves.toEqual({ status: 'confirmed' });
+  await expect(operation).resolves.toBe(21);
+  expect(replay).toHaveBeenCalledTimes(1);
+});

@@ -8,7 +8,13 @@ export type QuantityDraft = {
   error?: string;
 };
 
-type Entry = { draft: QuantityDraft; edit?: QuantityEdit; detached?: boolean; interrupted?: QuantityDraft };
+type Entry = {
+  draft: QuantityDraft;
+  edit?: QuantityEdit;
+  detached?: boolean;
+  interrupted?: QuantityDraft;
+  lostWhileSaving?: Error;
+};
 
 export function createQuantityEditor(
   begin: (address: QuantityAddress, onLost: (error: Error) => void) => Promise<QuantityEdit>,
@@ -19,6 +25,7 @@ export function createQuantityEditor(
   const publish = () => listeners.forEach(listener => listener());
   const get = (address: QuantityAddress) => drafts.get(quantityKey(address))?.draft;
   const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Количество не сохранено.';
+  const isDirty = ({ draft }: Entry) => draft.text !== String(draft.value);
 
   function cancel(address: QuantityAddress) {
     const key = quantityKey(address);
@@ -53,7 +60,7 @@ export function createQuantityEditor(
   }
   return {
     get,
-    hasDirty: () => [...drafts.values()].some(entry => entry.draft.text !== String(entry.draft.value)),
+    hasDirty: () => [...drafts.values()].some(isDirty),
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -67,11 +74,14 @@ export function createQuantityEditor(
         ...(previous && { interrupted: previous }),
       };
       drafts.set(key, entry);
-      setDraft(key, () => cancel(address));
       publish();
       try {
         const edit = await begin(address, (error) => {
-          if (drafts.get(key) !== entry || entry.draft.phase === 'saving') return;
+          if (drafts.get(key) !== entry) return;
+          if (entry.draft.phase === 'saving') {
+            entry.lostWhileSaving = error;
+            return;
+          }
           entry.draft = { ...entry.draft, phase: 'lost', error: errorMessage(error) };
           publish();
         });
@@ -82,6 +92,7 @@ export function createQuantityEditor(
         entry.edit = edit;
         delete entry.interrupted;
         entry.draft = { phase: 'editing', text: String(edit.value), value: edit.value };
+        if (previous && previous.text !== String(previous.value)) setDraft(key);
       } catch (error) {
         if (drafts.get(key) !== entry || entry.draft.phase === 'lost') return;
         if (entry.interrupted) {
@@ -90,7 +101,6 @@ export function createQuantityEditor(
           publish();
           return;
         }
-        setDraft(key);
         entry.draft = { ...entry.draft, phase: 'error', error: errorMessage(error) };
         if (documentErrorCode(error) === 'FIELD_BUSY') {
           drafts.delete(key);
@@ -103,7 +113,13 @@ export function createQuantityEditor(
     change(address: QuantityAddress, text: string) {
       const entry = drafts.get(quantityKey(address));
       if (!entry || entry.draft.phase !== 'editing') return;
+      const dirty = isDirty(entry);
       entry.draft = { phase: 'editing', value: entry.draft.value, text };
+      if (dirty !== isDirty(entry)) {
+        const key = quantityKey(address);
+        if (dirty) setDraft(key);
+        else setDraft(key, () => cancel(address));
+      }
       publish();
     },
     async save(address: QuantityAddress) {
@@ -117,9 +133,13 @@ export function createQuantityEditor(
         drafts.delete(key);
         setDraft(key);
       } catch (error) {
-        const lost = ['LEASE_LOST', 'RECORD_CHANGED', 'FIELD_REVISION_CHANGED'].includes(String(documentErrorCode(error)));
-        if (lost) void entry.edit.cancel().catch(() => undefined);
-        entry.draft = { ...entry.draft, phase: lost ? 'lost' : 'editing', error: errorMessage(error) };
+        const lost = entry.lostWhileSaving || ['LEASE_LOST', 'RECORD_CHANGED', 'FIELD_REVISION_CHANGED']
+          .includes(String(documentErrorCode(error)));
+        if (lost) {
+          void entry.edit.cancel().catch(() => undefined);
+          delete entry.edit;
+        }
+        entry.draft = { ...entry.draft, phase: lost ? 'lost' : 'editing', error: errorMessage(entry.lostWhileSaving ?? error) };
         if (entry.detached && !lost) detach(address);
       }
       publish();
