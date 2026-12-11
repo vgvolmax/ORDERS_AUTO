@@ -63,6 +63,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   archives?: number;
   failInvoiceHeader?: boolean;
   failExportMarker?: boolean;
+  watchWork?: boolean;
   requestOpen?: (id: string) => Promise<{ documentId: string }>;
 } = {}) {
   const entries = new Map<string, Row>();
@@ -79,6 +80,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   let discardedExportMarker = false;
   let coldReads = 0;
   let listReads = 0;
+  let workHeadReads = 0;
 
   let activeReads = 0;
   let peakReads = 0;
@@ -116,6 +118,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     work.forEach(entry => put(entry));
   }
   const read = async (q: Query) => {
+    if (q.collection === 'work' && q.limit === 1 && !q.after) workHeadReads++;
     if (beforeRead?.collection === q.collection) {
       const { run } = beforeRead;
       beforeRead = undefined;
@@ -209,7 +212,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   });
   await page.exposeFunction('audit102openSession', (documentId: string) => mode.requestOpen?.(documentId) ?? {documentId});
   await page.exposeFunction('audit88create', () => { opens++; return { document:doc(), replayed:false }; });
-  await page.addInitScript((team) => {
+  await page.addInitScript(({ team, watchWork }) => {
     const client = window as unknown as Record<string, unknown>;
     type Api = WorkingDocumentBridge;
     const read = client.audit88read as Api['read'];
@@ -245,6 +248,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     };
     Object.defineProperty(window, 'AppBoxWorkingDocument', { value: {
       read, command, beginEdit, editField: async () => ({}), changes: client.audit88changes,
+      ...(watchWork && { watchChanges: () => ({ stop() {}, async refresh() {} }) }),
       source: async () => { throw Object.assign(new Error(), {code:'DOCUMENT_SOURCE_UNAVAILABLE'}); },
       ...(team && {
         base:{ read:client.audit88base, command },
@@ -252,13 +256,14 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
         openSession: async ({documentId}: {documentId:string}) => (client.audit102openSession as (id: string) => Promise<{documentId: string}>)(documentId),
       }),
     } });
-  }, Boolean(mode.corruptArchive));
+  }, { team: Boolean(mode.corruptArchive), watchWork: Boolean(mode.watchWork) });
   await page.setViewportSize({width:1280,height:720});
   await page.goto(entry);
   await expect(nav(page).getByRole('button', {name:'Заказы', exact:true})).toBeVisible();
   return {
     updateArchive: () => { archiveList[0]!.updatedAt++; },
     publish, read, commandLog, archiveReads,
+    workHeadReads: () => workHeadReads,
     failWorkRead: () => { failNextWorkRead = true; },
     changeRoleToView: () => { mode.view = true; },
     publishHistory: async (records: InvoiceHistoryRecord[]) => {
@@ -276,6 +281,23 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     listReads: () => listReads,
     peakReads: () => peakReads,
   };
+}
+
+for (const watchWork of [false, true]) {
+  test(`limits idle AppBox work reads over 25 seconds (SDK watch=${watchWork})`, async ({ page }) => {
+    const now = new Date();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(new Date(now.getTime() + 1000));
+    const bridge = await boot(page, initial(), { watchWork });
+    const initialHeads = bridge.workHeadReads();
+    const interval = watchWork ? 8000 : 2500;
+    for (let elapsed = 2500; elapsed <= 25_000; elapsed += 2500) {
+      await page.clock.runFor(2500);
+      if (Math.floor(elapsed / interval) !== Math.floor((elapsed - 2500) / interval))
+        await expect.poll(() => bridge.workHeadReads() - initialHeads).toBe(Math.floor(elapsed / interval));
+    }
+    expect(bridge.workHeadReads() - initialHeads).toBe(watchWork ? 3 : 10);
+  });
 }
 
 async function beginInvoice(page: Page, qty = 50) {

@@ -2,7 +2,7 @@
 import { describe, expect, it, test } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
-  payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
+  payloadHeaderId, readPayload, readSourcePayload, readUpdatedPayload, savePayload, seedPayload,
   type Collection, type SeedRecord, type WorkingDocumentBridge,
 } from '../../src/appbox/documentValue';
 import { beginQuantityEdit, legacyCellPhase, quantityPayload, type QuantityAddress } from '../../src/appbox/editableCells';
@@ -246,6 +246,25 @@ describe('Orders Auto working document payloads', () => {
     expect(current.records.find(({ id }) => id === payloadHeaderId)?.fieldRevisions.payload).toBe(committedRevision);
     expect(current.document.revision).toBeGreaterThan(committedRevision);
     expect(doc.collectionRows('work').size).toBe(previous.records.length);
+  });
+
+  it('retries cleanup of superseded chunks after a transient AppBox failure', async () => {
+    const doc = memoryDocument();
+    doc.seed(await seedPayload('work', { amount: 15 }));
+    const previous = await readPayload(doc.api, 'work');
+    const retired = previous.records.find(row => row.id !== payloadHeaderId)!;
+    doc.state.fail = (command, phase) => {
+      if (command.kind === 'delete' && phase === 'before') throw problem(503, 'SERVICE_UNAVAILABLE');
+    };
+    await savePayload(doc.api, 'work', previous, { amount: 12 });
+    expect(doc.collectionRows('work').has(retired.id)).toBe(true);
+
+    doc.state.fail = undefined;
+    const latest = await readUpdatedPayload(doc.api, 'work', previous);
+    expect(latest.records.some(row => row.id === retired.id)).toBe(false);
+    await savePayload(doc.api, 'work', latest, { amount: 18 });
+    expect(doc.collectionRows('work').has(retired.id)).toBe(false);
+    expect((await readPayload(doc.api, 'work')).value).toEqual({ amount: 18 });
   });
 
   it('safely rejects competing updates without damaging the winning generation', async () => {
@@ -1360,6 +1379,58 @@ test('opens an order cell only after publication of the session snapshot has fin
   expect(edit.value).toBe(20);
   await expect(edit.save(12)).resolves.toBe(12);
   expect((await publisher.load()).workspace?.data.edits[0]?.qty).toBe(12);
+});
+
+test('opens independent fields for three employees while one refresh read is delayed', async () => {
+  const doc = memoryDocument('three-editors', true);
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  const addresses = [
+    { kind: 'order', branch: 'Получатель', skuCode: 'SKU1' },
+    { kind: 'order-minimum' },
+    { kind: 'transfer-minimum' },
+  ] as const;
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  for (const address of addresses) await (await beginQuantityEdit(doc.api, address, () => {})).cancel();
+  let release!: () => void;
+  let reachedRead!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reading = new Promise<void>(resolve => { reachedRead = resolve; });
+  let delayFirstRead = false;
+  const editor = new OrdersDocument({ ...doc.api, async read(query) {
+    if (delayFirstRead) {
+      delayFirstRead = false;
+      reachedRead();
+      await gate;
+    }
+    return doc.api.read(query);
+  } });
+  const colleagues = [new OrdersDocument(doc.api), new OrdersDocument(doc.api)] as const;
+  await Promise.all([editor, ...colleagues].map(client => client.loadSession()));
+  delayFirstRead = true;
+  const opening = editor.beginQuantity(addresses[0], () => {});
+  const opened = new Array<Awaited<typeof opening>>();
+  try {
+    await reading;
+    // The slow read belongs to one field and must leave the publication
+    // header available to both colleagues, while that field remains leased.
+    opened.push(await colleagues[0].beginQuantity(addresses[1], () => {}));
+    opened.push(await colleagues[1].beginQuantity(addresses[2], () => {}));
+    await expect(colleagues[1].beginQuantity(addresses[0], () => {})).rejects.toMatchObject({ code: 'FIELD_BUSY' });
+  } finally {
+    release();
+    opened.unshift(await opening);
+  }
+  try {
+    await Promise.all([opened[0]!.save(12), opened[1]!.save(1400), opened[2]!.save(900)]);
+    const saved = (await editor.load()).workspace!.data;
+    expect(saved.edits).toEqual([{ branch: 'Получатель', skuCode: 'SKU1', qty: 12 }]);
+    expect(saved.settings.minimumOrderAmount).toBe(1400);
+    expect(saved.rebalance.config.transferAmountFilter?.threshold).toBe(900);
+  } finally {
+    await Promise.all(opened.map(edit => edit.cancel()));
+  }
 });
 
 test('persists shared minimums independently and invalidates affected order reviews', async () => {

@@ -82,15 +82,51 @@ export function validateTransferRestoration(
   assertEditableTransferQuantity({ ...input, rejectedLineIds }, sourceLineId, line.qty);
 }
 
+export function prepareTransferSelection(
+  state: AppState,
+  runId: string | undefined,
+  changes: ReadonlyMap<string, boolean>,
+): Partial<AppState> {
+  const { proposal, selectedLineIds, rejectedLineIds, accepted } = state.rebalance;
+  if (!proposal || proposal.runId !== runId) throw new RebalanceError('STALE_PROPOSAL');
+  const unavailable = new Set(rejectedLineIds);
+  for (const line of accepted) if (line.sourceRunId === runId) unavailable.add(line.sourceLineId);
+  const available = new Set(proposal.transfers.map(line => line.sourceLineId));
+  const selected = new Set(selectedLineIds);
+  let changed = false;
+  for (const [id, on] of changes) {
+    if (!on) changed = selected.delete(id) || changed;
+    else if (!selected.has(id) && available.has(id) && !unavailable.has(id)) {
+      selected.add(id);
+      changed = true;
+    }
+  }
+  return changed ? { rebalance: { ...state.rebalance, selectedLineIds: [...selected] } } : {};
+}
+
+export function transferQuantitiesMatch(state: AppState, expected: ReadonlyMap<string, number>) {
+  if (!expected.size) return true;
+  let matched = 0;
+  for (const { sourceLineId, qty } of state.rebalance.proposal?.transfers ?? []) {
+    if (!expected.has(sourceLineId)) continue;
+    if (expected.get(sourceLineId) !== qty) return false;
+    matched++;
+  }
+  return matched === expected.size;
+}
+
 export function prepareAcceptedChange(
   state: AppState,
   command: {
     kind: 'accept' | 'revoke';
     ids: string[];
     expectedRevision: number;
+    expectedQuantities?: ReadonlyMap<string, number>;
   },
   at = new Date().toISOString(),
 ): { patch: Partial<AppState> } {
+  if (command.expectedQuantities && !transferQuantitiesMatch(state, command.expectedQuantities))
+    throw new RebalanceError('REVISION_CONFLICT');
   const previous = derive(state),
     snapshot = previous.snapshot?.snapshot;
   if (!snapshot) throw new Error('Сначала загрузите оба отчёта');

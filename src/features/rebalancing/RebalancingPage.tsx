@@ -4,7 +4,7 @@ import { VirtualTable } from '../../components/VirtualTable';
 import { productColumns } from '../../components/productColumns';
 import { useMemo, useRef, useState } from 'react';
 import { useDurableDraft } from '../../app/useDurableDraft';
-import { useStore, type AppState } from '../../app/appStore';
+import { useStore, type AppState, type WorkspaceRebaseCheck } from '../../app/appStore';
 import { purchasingWithPostedTransfers } from '../../app/selectors';
 import { useDerivedState } from '../../app/useDerivedState';
 import { hasIncompatibleTransferQuantities } from '../../app/quantityPolicies';
@@ -12,6 +12,8 @@ import {
   createProposal,
   prepareAcceptedChange,
   prepareTransferQuantityEdit,
+  prepareTransferSelection,
+  transferQuantitiesMatch,
   validateTransferRestoration,
 } from '../../app/rebalanceActions';
 import {
@@ -150,14 +152,15 @@ export function RebalancingPage() {
     workspaceId: string;
     runId: string | undefined;
     snapshotId: string;
+    expectedQuantities: Map<string, number>;
   } | null>(null);
-  async function save(update: (s: AppState) => Partial<AppState>) {
+  async function save(update: (s: AppState) => Partial<AppState>, rebase?: WorkspaceRebaseCheck) {
     const guarded = (s: AppState) => {
       if (s.workspaceId !== state.workspaceId)
         throw new Error('REVISION_CONFLICT');
       return update(s);
     };
-    if (store.commit) await store.commit(guarded);
+    if (store.commit) await store.commit(guarded, rebase);
     else set(guarded);
   }
   const edit = (update: Partial<typeof r>) =>
@@ -214,7 +217,7 @@ export function RebalancingPage() {
   );
   const [decisions, changeDecisions] = useDurableDraft(
     persistedDecisions,
-    state.workspaceId,
+    JSON.stringify([state.workspaceId, r.proposal?.runId]),
     (value) => save((s) => {
       if (s.rebalance.proposal?.runId !== r.proposal?.runId)
         throw new Error('STALE_PROPOSAL');
@@ -226,18 +229,24 @@ export function RebalancingPage() {
     }),
   );
   const selectionWrite = useRef<{
-    batch: { workspaceId: string; runId: string | undefined; selectedLineIds: string[] };
+    batch: { workspaceId: string; runId: string | undefined; changes: Map<string, boolean> };
     saved: Promise<void>;
   } | null>(null);
   function changeSelection(selectedLineIds: string[]) {
     const runId = r.proposal?.runId;
-    void changeDecisions({ ...decisions, selectedLineIds }, (value) => {
+    const before = new Set(decisions.selectedLineIds);
+    const after = new Set(selectedLineIds);
+    const changes = new Map<string, boolean>();
+    for (const id of before) if (!after.has(id)) changes.set(id, false);
+    for (const id of after) if (!before.has(id)) changes.set(id, true);
+    if (!changes.size) return;
+    void changeDecisions({ ...decisions, selectedLineIds }, () => {
       const queued = selectionWrite.current;
       if (queued?.batch.workspaceId === state.workspaceId && queued.batch.runId === runId) {
-        queued.batch.selectedLineIds = value.selectedLineIds;
+        for (const [id, on] of changes) queued.batch.changes.set(id, on);
         return queued.saved;
       }
-      const batch = { workspaceId: state.workspaceId, runId, selectedLineIds: value.selectedLineIds };
+      const batch = { workspaceId: state.workspaceId, runId, changes };
       let started = false;
       const clearBatch = () => {
         if (selectionWrite.current?.batch === batch) selectionWrite.current = null;
@@ -245,12 +254,9 @@ export function RebalancingPage() {
       const saved = save((current) => {
         started = true;
         clearBatch();
-        if (current.rebalance.proposal?.runId !== runId)
-          throw new Error('STALE_PROPOSAL');
-        const previous = current.rebalance.selectedLineIds;
-        if (previous.length === batch.selectedLineIds.length &&
-            previous.every((id, index) => id === batch.selectedLineIds[index])) return {};
-        return { rebalance: { ...current.rebalance, selectedLineIds: batch.selectedLineIds } };
+        return prepareTransferSelection(current, runId, batch.changes);
+      }, (_before, latest) => {
+        if (latest.rebalance.proposal?.runId !== runId) throw new Error('STALE_PROPOSAL');
       });
       if (!started) {
         selectionWrite.current = { batch, saved };
@@ -366,6 +372,13 @@ export function RebalancingPage() {
         throw new Error(
           'Выбор не сохранён. Отметьте позиции повторно и попробуйте принять их ещё раз.',
         );
+      const selected = new Set(chosen);
+      const expectedQuantities = new Map<string, number>();
+      if (kind === 'accept') {
+        for (const line of current.rebalance.proposal?.transfers ?? []) {
+          if (selected.has(line.sourceLineId)) expectedQuantities.set(line.sourceLineId, line.qty);
+        }
+      }
       setConfirmation({
         kind,
         ids: chosen,
@@ -375,6 +388,7 @@ export function RebalancingPage() {
         workspaceId: current.workspaceId,
         runId: current.rebalance.proposal?.runId,
         snapshotId: current.snapshotId,
+        expectedQuantities,
       });
     };
     if (saving) {
@@ -402,7 +416,8 @@ export function RebalancingPage() {
     }
   }
   const confirmationCurrent = confirmation?.workspaceRevision === state.workspaceRevision &&
-    confirmation?.snapshotId === state.snapshotId && confirmation?.workspaceId === state.workspaceId;
+    confirmation?.snapshotId === state.snapshotId && confirmation?.workspaceId === state.workspaceId &&
+    transferQuantitiesMatch(state, confirmation.expectedQuantities);
   const confirmationSummary = useMemo(() => {
     if (!confirmation) return undefined;
     const ids = new Set(confirmation.ids);

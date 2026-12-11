@@ -617,7 +617,7 @@ export class OrdersDocument {
         if (event.revision !== this.savedWorkRevision || event.role !== this.documentRole) onChange('work');
       },
     });
-    return { stop() { work?.stop(); catalog?.stop(); } };
+    return { watchingWork: Boolean(work), stop() { work?.stop(); catalog?.stop(); } };
   }
 
   private async checkQuantityBoundary(previous: Awaited<ReturnType<OrdersDocument['load']>>) {
@@ -758,6 +758,11 @@ export class OrdersDocument {
     try {
       publication = await this.acquireWorkHeader(row, () => { headerLost = true; });
       edit = await beginQuantityEdit(this.api, address, onLost, opened.records);
+      // The row lease now protects this edit from snapshot publication. Let
+      // colleagues acquire other rows while we read the current value.
+      if (headerLost) throw new WorkspaceConflictError();
+      await publication.cancel().catch(() => undefined);
+      publication = undefined;
       const latest = await this.load(reconcileReviews);
       if (latest.document.role === 'view' || latest.document.workspaceSessionRole === 'view')
         throw new Error('Сеанс доступен только для просмотра.');

@@ -10,7 +10,7 @@ import { OrdersPage } from '../features/orders/OrdersPage';
 import { SuppliersPage } from '../features/suppliers/SuppliersPage';
 import { StoreContext, type Store, type AppState, type StatePatch, type WorkspaceRebaseCheck } from './appStore';
 import { createInitialState } from './initialState';
-import { createWorkspaceSession, stateFromWorkspace } from './workspaceSession';
+import { createWorkspaceSession, isOlderWorkspaceVersion, stateFromWorkspace } from './workspaceSession';
 import { loadActiveWorkspace, loadWorkspaceFile, saveWorkspace, saveWorkspaceView } from '../persistence/workspaces';
 import { loadOrCreateSupplierCatalog, recoverSupplierCatalog } from '../persistence/supplierCatalog';
 import { loadOrderExportRecovery, saveOrderExportRecovery, type OrderExportRecord } from '../persistence/orderExportRecovery';
@@ -22,6 +22,7 @@ import { Dialog } from '../components/Dialog';
 import { Button } from '../components/ui';
 import { ordersDocument, type OrdersDocument } from '../appbox/ordersDocument';
 import { createQuantityEditor } from '../appbox/quantityEditor';
+import { createSessionRefresh, type SessionRefreshReason } from '../appbox/sessionRefresh';
 import { connectHostAutosave } from '../appbox/autosaveLifecycle';
 import { save } from '../export/download';
 import { WorkspaceConflictError } from '../domain/workspace';
@@ -47,13 +48,13 @@ export function App() {
   const pendingWrites = useRef(0);
   const [retry, setRetry] = useState(0);
   const shared = ordersDocument();
-  const refreshShared = useRef<(workChanged?: boolean) => Promise<void>>(async () => {});
+  const refreshShared = useRef<(reason: SessionRefreshReason) => Promise<void>>(async () => {});
   const [, updateBusyCells] = useState(0);
   const quantityEditor = useMemo(() => shared && createQuantityEditor(async (address, onLost) => {
     const edit = await shared.beginQuantity(address, onLost);
     return { ...edit, async save(qty) {
       const saved = await edit.save(qty);
-      await refreshShared.current(true);
+      await refreshShared.current('confirmed-work');
       return saved;
     } };
   }, shared.saves.setDraft), [shared]);
@@ -273,63 +274,56 @@ export function App() {
     const owner = session.current;
     if (!owner) return;
     let current = true;
-    let checking: Promise<void> | undefined;
     let sourceCheckAt = 0;
-    const busy = (workChanged: boolean) => !current || owner !== session.current ||
-      (!workChanged && pendingWrites.current !== 0);
-    const check = async (forceSource = false, workChanged = false) => {
-      if (busy(workChanged) || (checking && !workChanged)) return;
-      while (checking) await checking;
-      if (busy(workChanged)) return;
-      const task = (async () => {
-        try {
-          const checkSource = forceSource || (!workChanged && Date.now() - sourceCheckAt >= 8000);
-          if (checkSource) sourceCheckAt = Date.now();
-          const changed = workChanged || await shared.hasUpdate(checkSource);
-          if (busy(workChanged)) return;
-          if (changed) {
-            let deferred = true;
-            // Confirmed cell writes refresh after already queued workspace writes.
-            await owner.synchronize(async () => {
-              if (busy(workChanged)) return null;
-              const prepared = await shared.prepareSession(!checkSource);
-              if (busy(workChanged)) return null;
-              const next = stateFromRemote(prepared.session);
-              const saved = owner.getState();
-              if (next.workspaceId !== saved.workspaceId ||
-                  (next.snapshotId !== saved.snapshotId && saved.workspaceRevision >= 0) ||
-                  next.workspaceRevision < saved.workspaceRevision) return null;
-              // The empty document has no business snapshot until the first successful save.
-              if (next.workspaceRevision < 0) next.snapshotId = saved.snapshotId;
-              prepared.activate();
-              setSharedSession(prepared.session);
-              deferred = false;
-              return { ...next, page: saved.page };
-            });
-            if (current) setRemoteChanged(deferred);
-          } else {
-            setRemoteChanged(false);
-          }
-          if (current) setRefreshError('');
-        } catch {
-          if (current) setRefreshError('Не удалось проверить актуальность сеанса AppBox.');
-        }
-      })();
-      checking = task;
+    const active = () => current && owner === session.current;
+    const check = createSessionRefresh(async reasons => {
+      const confirmed = reasons.has('confirmed-work') || reasons.has('confirmed-catalog');
+      if (!active() || (!confirmed && pendingWrites.current !== 0)) return;
+      const workChanged = reasons.has('work') || reasons.has('confirmed-work');
+      const checkSource = reasons.has('source') || reasons.has('confirmed-catalog') ||
+        (reasons.has('poll') && Date.now() - sourceCheckAt >= 8000);
       try {
-        await task;
-      } finally {
-        if (checking === task) checking = undefined;
+        const changed = workChanged || confirmed || await shared.hasUpdate(checkSource);
+        if (!active()) return;
+        if (changed) {
+          let deferred = true;
+          await owner.synchronize(async () => {
+            if (!active()) return null;
+            const prepared = await shared.prepareSession(!checkSource);
+            if (!active()) return null;
+            const next = stateFromRemote(prepared.session);
+            const saved = owner.getState();
+            if (next.workspaceId !== saved.workspaceId ||
+                (next.snapshotId !== saved.snapshotId && saved.workspaceRevision >= 0) ||
+                isOlderWorkspaceVersion(next, saved)) return null;
+            // The empty document has no business snapshot until the first successful save.
+            if (next.workspaceRevision < 0) next.snapshotId = saved.snapshotId;
+            prepared.activate();
+            setSharedSession(prepared.session);
+            deferred = false;
+            return { ...next, page: saved.page };
+          });
+          if (active()) setRemoteChanged(deferred);
+        } else {
+          setRemoteChanged(false);
+        }
+        if (active()) {
+          if (checkSource) sourceCheckAt = Date.now();
+          setRefreshError('');
+        }
+      } catch {
+        if (active()) setRefreshError('Не удалось проверить актуальность сеанса AppBox.');
       }
-    };
-    refreshShared.current = workChanged => check(!workChanged, workChanged);
-    const watcher = shared.watchQuantities(() => updateBusyCells(value => value + 1), scope => void check(scope === 'catalog'));
-    const timer = window.setInterval(() => void check(), 2500);
-    const focused = () => void check(true);
+    });
+    refreshShared.current = check;
+    const watcher = shared.watchQuantities(() => updateBusyCells(value => value + 1),
+      scope => void check(scope === 'catalog' ? 'source' : 'work'));
+    const timer = window.setInterval(() => void check('poll'), watcher.watchingWork ? 8000 : 2500);
+    const focused = () => void check('source');
     window.addEventListener('focus', focused);
     return () => {
       current = false;
-      watcher?.stop();
+      watcher.stop();
       window.clearInterval(timer);
       window.removeEventListener('focus', focused);
     };
@@ -456,7 +450,7 @@ export function App() {
       if (!owner || owner !== session.current) throw new WorkspaceConflictError();
       try {
         await runSaving(() => shared.changeTransferCondition(change), false);
-        await refreshShared.current(true);
+        await refreshShared.current('confirmed-work');
       } catch (error) {
         if (owner === session.current) owner.transient({
           storageError: error instanceof Error ? error.message : 'Условие перемещения не сохранено.',
@@ -469,7 +463,7 @@ export function App() {
       const edit = await shared.beginCatalogAssignment(skuCode, onLost);
       return { ...edit, async save(command: Parameters<typeof edit.save>[0]) {
         await edit.save(command);
-        await refreshShared.current();
+        await refreshShared.current('confirmed-catalog');
       } };
     } }),
     async changeCatalog(

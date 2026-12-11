@@ -98,6 +98,17 @@ it('accepts the first snapshot of the same open document', async () => {
   });
 });
 
+it('does not replace a confirmed quantity with a delayed read of the same workspace revision', async () => {
+  const { initial } = teamSession();
+  const session = createWorkspaceSession({
+    initial: { ...initial, appBoxQuantityRevision: 7, edits: [{ branch: 'Ленина', skuCode: 'SKU1', qty: 12 }] },
+    async save() {},
+    publish() {},
+  });
+  await session.synchronize(async () => ({ ...initial, appBoxQuantityRevision: 6, edits: [] }));
+  expect(session.getState()).toMatchObject({ appBoxQuantityRevision: 7, edits: [{ qty: 12 }] });
+});
+
 it('retries an independent order edit against a new catalog revision in the same session', async () => {
   const team = teamSession();
   const catalog = createSupplierCatalog(team.initial)!;

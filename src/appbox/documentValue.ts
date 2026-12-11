@@ -616,14 +616,37 @@ function chunkIds(header: Header): Set<string> {
   return new Set(header.sections.flatMap(([, ids]) => ids));
 }
 
+const retryCleanupLimit = 16;
+const deferredCleanup = new WeakMap<WorkingDocumentStore, Map<Collection, Map<string, WorkingRecord>>>();
+
 export async function reclaim(api: WorkingDocumentStore, collection: Collection, obsolete: readonly WorkingRecord[]) {
+  if (!obsolete.length) return;
+  const collections = deferredCleanup.get(api) ?? new Map<Collection, Map<string, WorkingRecord>>();
+  deferredCleanup.set(api, collections);
+  const deferred = collections.get(collection) ?? new Map<string, WorkingRecord>();
+  collections.set(collection, deferred);
   for (let index = 0; index < obsolete.length; index += writeBatchSize) {
     // A cleanup failure cannot roll back a generation already known to be committed.
-    await Promise.allSettled(obsolete.slice(index, index + writeBatchSize).map((record) => write(api, {
-      kind: 'delete', commandId: crypto.randomUUID(), collection, recordId: record.id,
-      generation: record.generation, baseRevision: record.revision,
-    })));
+    await Promise.all(obsolete.slice(index, index + writeBatchSize).map(async record => {
+      try {
+        await write(api, { kind: 'delete', commandId: crypto.randomUUID(), collection, recordId: record.id,
+          generation: record.generation, baseRevision: record.revision });
+      } catch (error) {
+        const code = documentErrorCode(error);
+        if (code !== 'RECORD_CHANGED' && code !== 'RECORD_NOT_FOUND') deferred.set(record.id, record);
+      }
+    }));
   }
+}
+
+async function retryCleanup(api: WorkingDocumentStore, collection: Collection) {
+  const deferred = deferredCleanup.get(api)?.get(collection);
+  if (!deferred?.size) return;
+  // Retry only records identified by an earlier confirmed publication or
+  // failed staging operation. Another editor's staged blocks are left alone.
+  const batch = [...deferred.values()].slice(0, retryCleanupLimit);
+  for (const { id } of batch) deferred.delete(id);
+  await reclaim(api, collection, batch);
 }
 
 async function reclaimStaged(
@@ -646,6 +669,7 @@ export async function savePayload<T>(
   beforePublish?: () => Promise<void>,
 ): Promise<number> {
   if (previous.document.role === 'view') throw new Error('Рабочий документ доступен только для просмотра.');
+  await retryCleanup(api, collection);
   const plan = (snapshot: PayloadSnapshot<unknown>, fixed = false) => {
     const header = snapshot.records.find(row => row.id === payloadHeaderId);
     const parsed = header && parseHeader(header.values.payload);
