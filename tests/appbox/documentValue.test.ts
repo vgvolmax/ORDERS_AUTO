@@ -2,7 +2,7 @@
 import { describe, expect, it, test } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
-  payloadHeaderId, readPayload, readSourcePayload, savePayload, seedPayload,
+  payloadHeaderId, readPayload, readSourcePayload, readUpdatedPayload, savePayload, seedPayload,
   type Collection, type SeedRecord, type WorkingDocumentBridge,
 } from '../../src/appbox/documentValue';
 import { beginQuantityEdit, legacyCellPhase, quantityPayload, type QuantityAddress } from '../../src/appbox/editableCells';
@@ -246,6 +246,25 @@ describe('Orders Auto working document payloads', () => {
     expect(current.records.find(({ id }) => id === payloadHeaderId)?.fieldRevisions.payload).toBe(committedRevision);
     expect(current.document.revision).toBeGreaterThan(committedRevision);
     expect(doc.collectionRows('work').size).toBe(previous.records.length);
+  });
+
+  it('retries cleanup of superseded chunks after a transient AppBox failure', async () => {
+    const doc = memoryDocument();
+    doc.seed(await seedPayload('work', { amount: 15 }));
+    const previous = await readPayload(doc.api, 'work');
+    const retired = previous.records.find(row => row.id !== payloadHeaderId)!;
+    doc.state.fail = (command, phase) => {
+      if (command.kind === 'delete' && phase === 'before') throw problem(503, 'SERVICE_UNAVAILABLE');
+    };
+    await savePayload(doc.api, 'work', previous, { amount: 12 });
+    expect(doc.collectionRows('work').has(retired.id)).toBe(true);
+
+    doc.state.fail = undefined;
+    const latest = await readUpdatedPayload(doc.api, 'work', previous);
+    expect(latest.records.some(row => row.id === retired.id)).toBe(false);
+    await savePayload(doc.api, 'work', latest, { amount: 18 });
+    expect(doc.collectionRows('work').has(retired.id)).toBe(false);
+    expect((await readPayload(doc.api, 'work')).value).toEqual({ amount: 18 });
   });
 
   it('safely rejects competing updates without damaging the winning generation', async () => {
