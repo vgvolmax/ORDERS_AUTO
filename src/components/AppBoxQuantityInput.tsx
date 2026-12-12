@@ -31,12 +31,14 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
   const blocked = !draft && (busy || justBlocked);
   const phase = draft?.phase;
   useEffect(() => {
-    if (range && phase === 'editing') inputRef.current?.focus({ preventScroll: true });
-  }, [range, phase]);
+    if ((range || setting) && phase === 'editing') inputRef.current?.focus({ preventScroll: true });
+  }, [range, setting, phase]);
   const validation = phase === 'editing' && draft ? validate?.(draft.text) ||
     (draft.text === '' || !Number.isFinite(Number(draft.text)) || Number(draft.text) < 0
       ? 'Введите неотрицательное количество.' : '') : '';
-  const feedback = phase === 'opening' ? 'Открываем поле…' : draft?.error;
+  const pausedSetting = phase === 'lost' && (setting || receiverTarget);
+  const feedback = phase === 'opening' ? 'Открываем поле…' : pausedSetting
+    ? `${draft?.error} Сейчас действует ${value}.` : draft?.error;
   const error = Boolean(draft?.error || validation);
   const active = phase === 'editing' || phase === 'saving' || phase === 'lost';
   const displayed = active ? draft!.text : value;
@@ -68,7 +70,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
       className={[
         'appbox-quantity', range && 'appbox-quantity-range', phase === 'lost' && 'appbox-quantity-lost',
       ].filter(Boolean).join(' ')}
-      data-inline-escape={draft ? '' : undefined}
+      data-inline-escape={draft && phase !== 'saving' ? '' : undefined}
       onKeyDown={event => {
         if (event.key === 'Escape' && draft && phase !== 'saving' && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -129,9 +131,12 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
         <button type="button" className="appbox-quantity-action" aria-label={`Отменить · ${label}`} title="Отменить (Esc)"
           disabled={phase === 'saving'} onClick={cancel}>×</button>
       </>}
-      {phase === 'lost' && <button type="button" className="link" disabled={props.disabled} onClick={() => open(true)}>
-        Открыть заново
-      </button>}
+      {phase === 'lost' && <>
+        <button type="button" className="link" disabled={props.disabled} onClick={() => open(true)}>
+          {pausedSetting ? 'Продолжить' : 'Открыть заново'}
+        </button>
+        <button type="button" className="link" onClick={cancel} aria-label={`Отменить · ${label}`}>Отменить</button>
+      </>}
     </span>
     {(feedback || validation) && <small className={error ? 'danger-text' : ''} id={feedbackId} role={error ? 'alert' : 'status'}>
       {validation || feedback}

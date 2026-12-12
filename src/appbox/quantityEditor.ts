@@ -1,3 +1,4 @@
+import type { Order } from '../domain/types';
 import { documentErrorCode } from './documentValue';
 import { quantityKey, type QuantityAddress, type QuantityEdit } from './editableCells';
 
@@ -8,7 +9,18 @@ export type QuantityDraft = {
   error?: string;
 };
 
+function draftKey(address: QuantityAddress) {
+  return address.kind === 'order' ? JSON.stringify(['order', address.orderId, address.branch, address.skuCode])
+    : quantityKey(address);
+}
+
+function isSetting(address: QuantityAddress) {
+  return address.kind === 'order-minimum' || address.kind === 'transfer-minimum' || address.kind === 'transfer-condition';
+}
+
 type Entry = {
+  address: QuantityAddress;
+  removed?: boolean;
   draft: QuantityDraft;
   edit?: QuantityEdit;
   detached?: boolean;
@@ -23,12 +35,12 @@ export function createQuantityEditor(
   const drafts = new Map<string, Entry>();
   const listeners = new Set<() => void>();
   const publish = () => listeners.forEach(listener => listener());
-  const get = (address: QuantityAddress) => drafts.get(quantityKey(address))?.draft;
+  const get = (address: QuantityAddress) => drafts.get(draftKey(address))?.draft;
   const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Количество не сохранено.';
   const isDirty = ({ draft }: Entry) => draft.text !== String(draft.value);
 
   function cancel(address: QuantityAddress) {
-    const key = quantityKey(address);
+    const key = draftKey(address);
     const entry = drafts.get(key);
     if (!entry || entry.draft.phase === 'saving') return;
     drafts.delete(key);
@@ -37,7 +49,7 @@ export function createQuantityEditor(
     publish();
   }
   function detach(address: QuantityAddress) {
-    const entry = drafts.get(quantityKey(address));
+    const entry = drafts.get(draftKey(address));
     if (!entry || entry.draft.phase === 'lost') return;
     if (entry.interrupted) {
       entry.draft = entry.interrupted;
@@ -55,21 +67,45 @@ export function createQuantityEditor(
     }
     void entry.edit?.cancel().catch(() => undefined);
     delete entry.edit;
-    entry.draft = { ...entry.draft, phase: 'lost', error: 'Правка прервана. Откройте поле заново.' };
+    entry.draft = { ...entry.draft, phase: 'lost', error: isSetting(address)
+      ? 'Значение ещё не сохранено.' : 'Правка прервана. Откройте поле заново.' };
     publish();
   }
   return {
     get,
-    hasDirty: () => [...drafts.values()].some(isDirty),
+    hasDirty: (page?: string) => [...drafts.values()].some(entry => {
+      if (!isDirty(entry)) return false;
+      if (!page || !isSetting(entry.address)) return true;
+      return page === (entry.address.kind === 'order-minimum' ? 'orders' : 'rebalancing');
+    }),
+    // Compare against the entire drawer, including rows outside the virtual viewport.
+    reconcileOrders(orders: readonly Order[]) {
+      const removed: string[] = [];
+      for (const entry of drafts.values()) {
+        const { address } = entry;
+        if (address.kind !== 'order' || entry.removed) continue;
+        const order = orders.find(item => item.id === address.orderId && item.branch === address.branch);
+        if (order?.lines.some(line => line.skuCode === address.skuCode && !line.excluded)) continue;
+        if (entry.draft.phase === 'saving') {
+          // A submitted command still needs its receipt. Never describe it as cancelled.
+          entry.removed = true;
+          continue;
+        }
+        if (isDirty(entry)) removed.push(address.skuCode);
+        cancel(address);
+      }
+      return removed;
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
     async open(address: QuantityAddress, oldValue: number) {
-      const key = quantityKey(address);
+      const key = draftKey(address);
       const previous = drafts.get(key)?.draft;
       if (previous && previous.phase !== 'lost') return;
       const entry: Entry = {
+        address,
         draft: previous ? { ...previous, phase: 'opening' } : { phase: 'opening', value: oldValue, text: String(oldValue) },
         ...(previous && { interrupted: previous }),
       };
@@ -91,8 +127,10 @@ export function createQuantityEditor(
         }
         entry.edit = edit;
         delete entry.interrupted;
-        entry.draft = { phase: 'editing', text: String(edit.value), value: edit.value };
-        if (previous && previous.text !== String(previous.value)) setDraft(key);
+        const resume = previous && isSetting(address) && previous.text !== String(previous.value);
+        entry.draft = { phase: 'editing', text: resume ? previous.text : String(edit.value), value: edit.value,
+          ...(resume && previous.value !== edit.value && { error: `Коллега изменил значение на ${edit.value}. Проверьте ввод перед сохранением.` }) };
+        if (previous && !isDirty(entry)) setDraft(key);
       } catch (error) {
         if (drafts.get(key) !== entry || entry.draft.phase === 'lost') return;
         if (entry.interrupted) {
@@ -111,19 +149,19 @@ export function createQuantityEditor(
       publish();
     },
     change(address: QuantityAddress, text: string) {
-      const entry = drafts.get(quantityKey(address));
+      const entry = drafts.get(draftKey(address));
       if (!entry || entry.draft.phase !== 'editing') return;
       const dirty = isDirty(entry);
       entry.draft = { phase: 'editing', value: entry.draft.value, text };
       if (dirty !== isDirty(entry)) {
-        const key = quantityKey(address);
+        const key = draftKey(address);
         if (dirty) setDraft(key);
         else setDraft(key, () => cancel(address));
       }
       publish();
     },
     async save(address: QuantityAddress) {
-      const key = quantityKey(address);
+      const key = draftKey(address);
       const entry = drafts.get(key);
       if (!entry?.edit || entry.draft.phase !== 'editing') return;
       entry.draft = { ...entry.draft, phase: 'saving' };
@@ -140,7 +178,8 @@ export function createQuantityEditor(
           delete entry.edit;
         }
         entry.draft = { ...entry.draft, phase: lost ? 'lost' : 'editing', error: errorMessage(entry.lostWhileSaving ?? error) };
-        if (entry.detached && !lost) detach(address);
+        if (entry.removed) cancel(address);
+        else if (entry.detached && !lost) detach(address);
       }
       publish();
     },

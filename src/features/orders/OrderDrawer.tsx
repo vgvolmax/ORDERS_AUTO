@@ -29,6 +29,7 @@ export function OrderDrawer({
   saving = false,
   reconcileDisabled = saving,
   quantityRestriction,
+  actionNotice,
   exportError = '',
   onRepeatExport,
   lastExport,
@@ -43,6 +44,7 @@ export function OrderDrawer({
   exported: boolean;
   saving?: boolean | undefined;
   quantityRestriction?: string | undefined;
+  actionNotice?: string | undefined;
   exportError?: string;
   onRepeatExport?: (order: Order) => void;
   lastExport?: Order | undefined;
@@ -62,7 +64,7 @@ export function OrderDrawer({
   onExport: (allowBelowThreshold: boolean) => void;
 }) {
   const ref = useRef<HTMLElement>(null);
-  const closeEditor = useCloseQuantityEditor(() => order.lines.map(({ branch, skuCode }) => ({ kind: 'order', branch, skuCode })), onClose);
+  const closeEditor = useCloseQuantityEditor(() => order.lines.map(({ branch, skuCode }) => ({ kind: 'order', orderId: order.id, branch, skuCode })), onClose);
   useModalLayer(ref, closeEditor.close);
   const [overrideOpen, setOverrideOpen] = useState(false);
   const canNormalExport =
@@ -104,7 +106,7 @@ export function OrderDrawer({
           <QuantityInput
             className={line.orderQty !== line.calculatedQty ? 'manual-qty' : ''}
             aria-label={`Количество ${line.skuCode}`}
-            quantityAddress={{ kind: 'order', skuCode: line.skuCode, branch: line.branch }}
+            quantityAddress={{ kind: 'order', orderId: order.id, skuCode: line.skuCode, branch: line.branch }}
             value={line.orderQty}
             disabled={line.excluded || Boolean(quantityRestriction)}
             onCommit={(qty) => onEdit(line.skuCode, line.branch, qty)}
@@ -210,6 +212,7 @@ export function OrderDrawer({
         </p>}
         <ModalNotice />
         {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
+        {!quantityRestriction && actionNotice && <small className="muted" role="status">{actionNotice}</small>}
         {exportError && <Alert tone="danger">{exportError}</Alert>}
 
         <VirtualTable

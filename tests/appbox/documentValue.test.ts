@@ -1874,3 +1874,31 @@ test('rejects a target lease acquired between export preparation and publication
   expect((await peer.load()).workspace?.data.exportedOrders ?? []).toHaveLength(0);
   await edit.cancel();
 });
+
+test('rejects a stale order edit even after the new catalog has already been activated', async () => {
+  const doc = memoryDocument('reassigned', true);
+  doc.enableBatches();
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  const catalog = createSupplierCatalog(state)!;
+  doc.seed(await seedPayload('catalog', sharedCatalogFromLocal(catalog)));
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: null, catalogSource: null }));
+  const buyer = new OrdersDocument(doc.api);
+  const peer = new OrdersDocument(doc.api);
+  await Promise.all([buyer.loadSession(), peer.loadSession()]);
+  const orderId = derive(state).projection.orders[0]!.id;
+  const address = { kind: 'order', branch: 'Получатель', skuCode: 'SKU1', orderId } as const;
+  const edit = await buyer.beginQuantity(address, () => {});
+  const assignment = await peer.beginCatalogAssignment('SKU1', () => {});
+  const supplier = catalog.suppliers!.find(name => name !== assignment.assignment?.primary)!;
+  await assignment.save({ kind: 'set-primary', skuCodes: ['SKU1'], supplier });
+  await buyer.loadSession();
+  await expect(edit.save(23)).rejects.toThrow('Поставщик изменился');
+  await edit.cancel();
+  await expect(buyer.beginQuantity(address, () => {})).rejects.toThrow('Поставщик изменился');
+  expect((await peer.load()).workspace?.data.edits).toEqual([]);
+  const next = await buyer.beginQuantity({ ...address, orderId: 'Получатель\0' + supplier }, () => {});
+  expect(next.value).not.toBe(23);
+  await next.cancel();
+});
