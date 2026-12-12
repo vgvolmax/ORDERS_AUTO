@@ -94,7 +94,7 @@ export function useInvoiceOrders(
     historyWorkspace: { workspaceId: currentId, revision: currentRevision,
       ...(state.appBoxQuantityRevision && { appBoxQuantityRevision: state.appBoxQuantityRevision }),
     },
-    historyBlocked: posting ? postingStatusMessage(posting) : undefined,
+    historyBlocked: posting ? postingStatusMessage(posting) : shared?.actionBlocked || undefined,
     historyReadOnly: shared?.editable === false || shared?.sessionEditable === false,
     transferSaving: !archiveId && transfersBeingSaved(state.rebalance),
     pendingRecalculation: archiveId
@@ -109,7 +109,9 @@ export function useInvoiceOrders(
         throw new InvoiceSourceChangedError('Справочник изменился. Обновите страницу и повторите сверку.');
       }
       if (archiveId && check !== true) return;
+      shared?.checkAction?.();
       const active = await readActiveWorkspaceRevision();
+      shared?.checkAction?.();
       if (active?.workspaceId === currentId) {
         if (active.revision === currentRevision &&
           (active.appBoxQuantityRevision ?? 0) === (state.appBoxQuantityRevision ?? 0)) return;

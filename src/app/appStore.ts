@@ -42,6 +42,8 @@ export interface Store {
   restore?: (workspace: StoredWorkspace) => Promise<void>;
   shared?: {
     team: string | null;
+    actionBlocked?: string;
+    checkAction?: () => void;
     editable: boolean;
     sessionEditable?: boolean;
     catalogReadOnly: boolean;

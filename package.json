@@ -42,7 +42,7 @@
   },
   "overrides": {
     "exceljs": {
-      "unzipper": "0.12.4"
+      "unzipper": "0.12.5"
     }
   }
 }

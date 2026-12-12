@@ -104,3 +104,15 @@ it('checks a receipt that becomes available during the host save check', async (
   await expect(operation).resolves.toBe(21);
   expect(replay).toHaveBeenCalledTimes(1);
 });
+
+it('does not report a confirmed result before the platform resolves an unknown write', async () => {
+  const saves = createAutosaveLifecycle();
+  const update = saves.observeSdk();
+  update({saving:1, unknown:0});
+  expect(saves.pending()).toBe(true);
+  update({saving:0, unknown:1});
+  expect(await saves.check()).toEqual({status:'unknown'});
+  update({saving:0, unknown:0});
+  expect(saves.pending()).toBe(false);
+  expect(await saves.check()).toEqual({status:'confirmed'});
+});

@@ -132,6 +132,21 @@ describe('durable accepted transfer app commands', () => {
     expect(prepareOrderRecalculation(session.getState()).patch).toEqual({});
     expect(changes).toHaveLength(2);
   });
+  it('publishes the accepted movement once in AppBox without a client-clock reservation', async () => {
+    const initial = state();
+    const save = vi.fn(async () => {});
+    const session = createWorkspaceSession({initial, atomicPosting:true, save, publish() {}});
+    await session.postTransfers(initial.workspaceRevision, current => prepareAcceptedChange(current, {
+      kind: 'accept', ids: [current.rebalance.proposal!.transfers[0]!.sourceLineId], expectedRevision: 0,
+    }).patch);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(session.getState().workspaceRevision).toBe(initial.workspaceRevision + 1);
+    expect(session.getState().rebalance.transferPosting).toBeUndefined();
+    expect(session.getState().rebalance.accepted).toHaveLength(1);
+    await expect(session.postTransfers(initial.workspaceRevision, () => ({}))).rejects.toThrow(WorkspaceConflictError);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it('shares the posting lock, blocks a competing writer and releases it with the movements', async () => {
     const initial = state();
     let stored = structuredClone(initial);

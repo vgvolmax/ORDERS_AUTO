@@ -27,7 +27,7 @@ const date = (value: string) => new Date(value).toLocaleDateString('ru-RU');
 
 export function InvoiceHistoryPanel({
   active = true,
-  records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, saveRecovery, sessionTitle, onReload, onRefresh, onOpen,
+  records, backupRecords, workspaceName, loading, readOnly = false, writeBlocked = false, sessionTitle, onReload, onRefresh, onOpen,
   openingSession = false, openFeedback,
 }: {
   active?: boolean;
@@ -37,7 +37,6 @@ export function InvoiceHistoryPanel({
   loading: boolean;
   readOnly?: boolean;
   writeBlocked?: boolean;
-  saveRecovery?: ReactNode;
   openingSession?: boolean;
   openFeedback?: ReactNode;
   sessionTitle: (record: InvoiceHistoryRecord) => string | undefined;
@@ -257,7 +256,6 @@ export function InvoiceHistoryPanel({
       <p>В выбранной группе больше нет завершённых сверок. Актуальные сведения доступны в сводке.</p>
     </Dialog>}
     {!readOnly && restore && preview && <Dialog title="Восстановление истории" onClose={() => { if (!busy) setRestore(null); }} actions={<>
-      {busy && saveRecovery}
       <Button className="secondary" disabled={busy} onClick={() => setRestore(null)}>Закрыть</Button>
       <Button disabled={busy || writeBlocked || !preview.added.length} onClick={() => void applyBackup()}>Добавить записи</Button>
     </>}>

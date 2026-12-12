@@ -3,7 +3,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { StoreContext } from '../../app/appStore';
 import { useAppBoxDraft } from '../../app/useAppBoxDraft';
 import { useBeforeUnloadWarning } from '../../app/useBeforeUnloadWarning';
-import { Dialog, useModalLayer } from '../../components/Dialog';
+import { Dialog, ModalNotice, useModalLayer } from '../../components/Dialog';
 import { VirtualTable } from '../../components/VirtualTable';
 import { productColumns } from '../../components/productColumns';
 import { Alert, Button, SearchInput } from '../../components/ui';
@@ -249,6 +249,7 @@ export function TransferDrawer({
             заново. Принятые строки сохраняются.
           </Alert>
         )}
+        <ModalNotice />
         {error && <Alert tone="danger">{error}</Alert>}
         <div className="filters compact-filters transfer-toolbar">
           <label>

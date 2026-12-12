@@ -133,34 +133,34 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
   await publish(initialState);
   await page.exposeFunction('audit88read', read);
   await page.exposeFunction('audit88changes', () => ({ revision, role: doc().role, changes: [], busyFields: [] }));
-  await page.exposeFunction('audit88command', async (command: Command) => {
+  await page.exposeFunction('audit88command', async (input: Command | Command[]) => {
+    const commands = Array.isArray(input) ? input : [input];
     const before = beforeInvoiceCommand;
-    if (command.collection === 'invoices' && before) {
+    if (commands.some(c => c.collection === 'invoices') && before) {
       beforeInvoiceCommand = undefined;
       await before();
     }
-    commandLog.push(command);
-    if (mode.failInvoiceHeader && command.collection === 'invoices' && command.recordId === payloadHeaderId &&
+    commandLog.push(...commands);
+    if (mode.failInvoiceHeader && commands.some(c => c.collection === 'invoices' && c.recordId === payloadHeaderId) &&
         failedInvoiceHeaders < 2) {
       failedInvoiceHeaders++;
       throw Error('Temporary network timeout');
     }
-    if (mode.failExportMarker && !discardedExportMarker && command.collection === 'work' && command.recordId === payloadHeaderId) {
+    if (mode.failExportMarker && !discardedExportMarker && commands.some(c => c.collection === 'work' && c.recordId === payloadHeaderId)) {
       discardedExportMarker = true;
       return {revision:-1};
     }
     if (mode.view) throw Error('Read-only test document');
-    const key = command.collection + command.recordId;
-    const previous = entries.get(key);
-    if (command.kind === 'delete') {
-      expect(previous?.revision).toBe(command.baseRevision);
-      revision++;
-      entries.delete(key);
-    } else {
-      if (command.kind === 'update') expect(previous?.fieldRevisions.payload).toBe(command.fields[0]!.baseRevision);
-      else expect(previous).toBeUndefined();
-      revision++;
-      put({
+    for (const command of commands) {
+      const row = entries.get(command.collection + command.recordId);
+      if (command.kind === 'insert') expect(row).toBeUndefined();
+      else if (command.generation !== row?.generation || row.revision !==
+        (command.kind === 'delete' ? command.baseRevision : command.fields[0]!.baseRevision)) return {revision:-1};
+    }
+    revision++;
+    for (const command of commands) {
+      if (command.kind === 'delete') entries.delete(command.collection + command.recordId);
+      else put({
         collection: command.collection, recordId: command.recordId,
         values: command.kind === 'update' ? { payload: command.fields[0]!.value } : command.values,
       });
@@ -216,14 +216,38 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
     const client = window as unknown as Record<string, unknown>;
     type Api = WorkingDocumentBridge;
     const read = client.audit88read as Api['read'];
-    const command: Api['command'] = async (input) => {
-      const response = await (client.audit88command as Api['command'])(input);
+    const command = async (input: Command | Command[]) => {
+      const response = await (client.audit88command as (ops: Command | Command[]) => Promise<{revision: number}>)(input);
       if (response.revision === -1) throw Object.assign(new Error('Рабочий документ изменился'), {status:409,code:'FIELD_REVISION_CHANGED'});
       return response;
+    };
+    const addresses = new Map<string, Query['collection']>();
+    const prepareBatch: NonNullable<Api['prepareBatch']> = ({updates = [], inserts = [], deletes = []}) => {
+      const commands: Command[] = [];
+      for (const {edit, value} of updates) commands.push({
+        kind:'update', commandId:crypto.randomUUID(), collection:addresses.get(edit.token)!,
+        recordId:edit.record.id, generation:edit.record.generation,
+        fields:[{field:'payload',value,baseRevision:edit.record.revision,leaseToken:edit.token}],
+      });
+      for (const row of inserts) commands.push({...row,kind:'insert',commandId:crypto.randomUUID()});
+      for (const row of deletes) commands.push({...row,kind:'delete',commandId:crypto.randomUUID()});
+      let pending = false;
+      const send = async () => {
+        try {
+          const receipt = await command(commands);
+          pending = false;
+          return receipt;
+        } catch (error) {
+          pending = (error as {code?:string}).code !== 'FIELD_REVISION_CHANGED';
+          throw error;
+        }
+      };
+      return { get pending() { return pending; }, save:send, retrySave:send };
     };
     const beginEdit: NonNullable<Api['beginEdit']> = async ({collection, recordId, field, generation}) => {
       const row = (await read({ collection })).records.find(item => item.id === recordId)!;
       const token = crypto.randomUUID();
+      addresses.set(token, collection);
       let pending: Parameters<Api['command']>[0] | undefined;
       const send = async () => {
         try {
@@ -247,7 +271,7 @@ async function boot(page: Page, initialState: ReturnType<typeof initial>, mode: 
       };
     };
     Object.defineProperty(window, 'AppBoxWorkingDocument', { value: {
-      read, command, beginEdit, editField: async () => ({}), changes: client.audit88changes,
+      read, command, prepareBatch, beginEdit, editField: async () => ({}), changes: client.audit88changes,
       ...(watchWork && { watchChanges: () => ({ stop() {}, async refresh() {} }) }),
       source: async () => { throw Object.assign(new Error(), {code:'DOCUMENT_SOURCE_UNAVAILABLE'}); },
       ...(team && {

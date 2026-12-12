@@ -1,3 +1,4 @@
+import type { Order } from '../domain/types';
 import { ordersDocument } from '../appbox/ordersDocument';
 import { db, type WorkspaceRecord, type WorkspaceSources } from './db';
 import type { SupplierCatalog } from '../domain/supplierCatalog';
@@ -125,11 +126,12 @@ export async function saveWorkspaceView(id: string, previous: WorkspaceView, nex
   await views.put(mergeWorkspaceView(view, previous, next), id);
   await tx.done;
 }
-export async function readActiveWorkspaceRevision(): Promise<ActiveWorkspace | null> {
+export async function readActiveWorkspaceRevision(orders?: readonly Order[]): Promise<ActiveWorkspace | null> {
   const shared = ordersDocument();
   if (shared) {
     await shared.checkCatalog();
-    const { workspace } = await shared.load();
+    const { workspace, document } = await shared.load();
+    if (orders) await shared.checkOrderExport(orders, document.revision);
     return workspace ? { workspaceId: workspace.workspaceId, revision: workspace.revision,
       ...(workspace.appBoxQuantityRevision ? { appBoxQuantityRevision: workspace.appBoxQuantityRevision } : {}),
     } : null;

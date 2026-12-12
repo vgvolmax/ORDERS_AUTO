@@ -1,7 +1,7 @@
 import { moneySum } from '../../domain/money';
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Dialog, useModalLayer } from '../../components/Dialog';
+import { Dialog, ModalNotice, useModalLayer } from '../../components/Dialog';
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -288,6 +288,7 @@ export function SupplierOrdersDrawer({
           </button>
         </div>
 
+        <ModalNotice />
         {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
         {feedback && <Alert tone="danger">{feedback}</Alert>}
         <div className="supplier-review-actions">

@@ -30,6 +30,7 @@ function problem(status: number, code: string) {
 function memoryDocument(id = 'doc', addressable = false) {
   const rows = new Map<Collection, Map<string, RecordValue>>();
   const leases = new Map<string, string>();
+  const addresses = new Map<string, Collection>();
   const leaseKey = (collection: Collection, recordId: string) => JSON.stringify([collection, recordId]);
   const receipts = new Map<string, { revision: number }>();
   let revision = 0;
@@ -126,6 +127,7 @@ function memoryDocument(id = 'doc', addressable = false) {
       const token = crypto.randomUUID();
       const record = structuredClone(saved);
       leases.set(key, token);
+      addresses.set(token, collection);
       let pending: Command | undefined;
       async function send() {
         try {
@@ -178,7 +180,52 @@ function memoryDocument(id = 'doc', addressable = false) {
         fieldRevisions: { payload: revision },
       });
   }
-  return { api: control, commands, reads, state, seed, collectionRows, change: () => { revision++; },
+  function enableBatches() {
+    control.prepareBatch = ({ updates = [], inserts = [], deletes = [], checks = [] }) => {
+      const changes: Command[] = [];
+      for (const {edit, value} of updates) changes.push({
+        kind:'update', commandId:crypto.randomUUID(), collection:addresses.get(edit.token)!,
+        recordId:edit.record.id, generation:edit.record.generation,
+        fields:[{field:'payload',value,baseRevision:edit.record.revision,leaseToken:edit.token}],
+      });
+      for (const row of inserts) changes.push({...row,kind:'insert',commandId:crypto.randomUUID()});
+      for (const row of deletes) changes.push({...row,kind:'delete',commandId:crypto.randomUUID()});
+      async function save() {
+        commands.push(...changes);
+        for (const item of changes) await state.fail?.(item, 'before');
+        for (const check of checks) {
+          const row = collectionRows(check.collection).get(check.recordId);
+          if (row?.generation !== check.generation || row.revision !== check.baseRevision)
+            throw problem(409, 'DEPENDENCY_CHANGED');
+        }
+        for (const item of changes) {
+          const row = collectionRows(item.collection).get(item.recordId);
+          if (item.kind === 'insert') expect(row).toBeUndefined();
+          else {
+            if (item.kind === 'update' && leases.get(leaseKey(item.collection,item.recordId)) !== item.fields[0]!.leaseToken)
+              throw problem(409, 'LEASE_LOST');
+            expect(row?.generation).toBe(item.generation);
+            expect(row?.revision).toBe(item.kind === 'update' ? item.fields[0]!.baseRevision : item.baseRevision);
+          }
+        }
+        revision++;
+        for (const item of changes) {
+          const {collection,recordId,kind} = item;
+          const rows = collectionRows(collection);
+          if (kind === 'delete') rows.delete(recordId);
+          else {
+            rows.set(recordId, {id:recordId,generation:kind === 'insert' ? crypto.randomUUID() : item.generation,
+              revision,fieldRevisions:{payload:revision},values:kind === 'insert' ? item.values : {payload:item.fields[0]!.value}});
+            leases.delete(leaseKey(collection,recordId));
+          }
+          events.push({collection,recordId,kind,revision});
+        }
+        return {revision};
+      }
+      return {pending:false,save,retrySave:save};
+    };
+  }
+  return { api: control, commands, reads, state, seed, enableBatches, collectionRows, change: () => { revision++; },
     expire(collection: Collection, recordId: string) { leases.delete(leaseKey(collection, recordId)); } };
 }
 
@@ -464,8 +511,9 @@ function historyRecord(sourceId: string, at: string): InvoiceHistoryRecord {
   };
 }
 
-test('blocks a competing order write while publishing invoice history and then releases the workspace', async () => {
-  const doc = memoryDocument();
+test('publishes the invoice and consumes the work lease without changing the business revision', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.enableBatches();
   doc.state.linked = false;
   const work = workspaceFromState(createInitialState({ workspaceId: 'doc', workspaceRevision: 7 }));
   doc.seed(await seedPayload('work', { workspace: work, files: [], catalog: null, catalogSource: null }));
@@ -479,17 +527,19 @@ test('blocks a competing order write while publishing invoice history and then r
     if (collection !== 'invoices' || phase !== 'before' || checkedLock) return;
     checkedLock = true;
     const locked = (await peer.load()).workspace!;
-    expect(locked.data.rebalance.transferPosting?.kind).toBe('invoiceHistory');
+    expect(locked.data.rebalance.transferPosting).toBeUndefined();
     await expect(peer.save({ ...locked, revision: locked.revision + 1 }, locked.revision, []))
-      .rejects.toThrow('Сохраняется сверка');
+      .rejects.toMatchObject({code: 'FIELD_BUSY'});
   };
   await buyer.changeInvoiceHistory(() => ({ records: [record], result: undefined }), { workspaceId: 'doc', revision: 7 });
   expect(checkedLock).toBe(true);
   expect(await peer.loadInvoiceHistory()).toEqual([record]);
   const unlocked = (await peer.load()).workspace!;
-  expect(unlocked.revision).toBe(9);
+  expect(unlocked.revision).toBe(7);
+  expect(doc.collectionRows('work').get(payloadHeaderId)?.revision)
+    .toBe(doc.collectionRows('invoices').get(payloadHeaderId)?.revision);
   expect(unlocked.data.rebalance.transferPosting).toBeUndefined();
-  await peer.save({ ...unlocked, revision: 10 }, 9, []);
+  await peer.save({ ...unlocked, revision: 8 }, 7, []);
 });
 
 test('collects the team history through paginated session reads and prefers the original over a reimported copy', async () => {
@@ -631,6 +681,7 @@ it('keeps saved supplier assignments intact when the linked catalog is unavailab
 
 it('reserves transfer posting without folding addressed quantities or changing their phase', async () => {
   const doc = memoryDocument('doc', true);
+  doc.enableBatches();
   doc.state.linked = false;
   const bridge = new OrdersDocument(doc.api);
   const state = rebalanceAppState();
@@ -669,6 +720,7 @@ it('reserves transfer posting without folding addressed quantities or changing t
 
 it('saves the transfer selection while a colleague holds a quantity cell', async () => {
   const doc = memoryDocument('doc', true);
+  doc.enableBatches();
   doc.state.linked = false;
   const state = rebalanceAppState();
   state.workspaceId = 'doc';
@@ -1473,6 +1525,7 @@ test('persists shared minimums independently and invalidates affected order revi
 
 async function stockEditingScenario() {
   const doc = memoryDocument('donor-stock', true);
+  doc.enableBatches();
   doc.state.linked = false;
   const state = rebalanceAppState();
   state.workspaceRevision = 1;
@@ -1547,7 +1600,7 @@ test('rejects a late quantity command after the donor lease expires and a collea
   expect(quantities).toEqual([10, 60]);
 });
 
-test('rejects a stale transfer draft opened after the previous row lease expired', async () => {
+test('rejects the late transfer save if the row lease expired even when the stock token remains valid', async () => {
   const { doc, a, b, first, second } = await stockEditingScenario();
   await second.cancel();
   const proposal = (await a.load()).workspace!.data.rebalance.proposal!;
@@ -1572,11 +1625,11 @@ test('rejects a stale transfer draft opened after the previous row lease expired
     expect(replacement.value).toBe(10);
   } finally {
     release();
-    await saving;
+    await expect(saving).rejects.toMatchObject({ code: 'LEASE_LOST' });
   }
-  await expect(replacement.save(20)).rejects.toMatchObject({ code: 'RECORD_CHANGED' });
-  await replacement.cancel();
-  expect((await a.load()).workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(30);
+  expect((await a.load()).workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(10);
+  await replacement.save(20);
+  expect((await a.load()).workspace?.data.rebalance.proposal?.transfers[0]?.qty).toBe(20);
 });
 
 test('removes sibling order reviews when two independent saves jointly cross the supplier minimum', async () => {
@@ -1716,4 +1769,55 @@ test('grants the receiver target exclusively before input and saves only the cur
   expect((await second.load()).workspace?.data.rebalance.config).toMatchObject({
     recipientTrigger: 'BELOW_MAX', receiverPct: 75,
   });
+});
+
+test('publishes small payloads in one SDK request and verifies the exact command after an unknown result', async () => {
+  const doc = memoryDocument('batch', true);
+  doc.seed(await seedPayload('work', { amount: 15 }));
+  const previous = await readPayload(doc.api, 'work');
+  let prepared = 0, attempts = 0;
+  doc.api.prepareBatch = input => {
+    prepared++;
+    expect(input.updates?.[0]?.edit.record.id).toBe(payloadHeaderId);
+    expect(input.inserts).toHaveLength(1);
+    expect(input.deletes).toHaveLength(1);
+    return {
+      get pending() { return attempts < 3; },
+      async save() { attempts++; throw problem(503, 'EDIT_OUTCOME_UNKNOWN'); },
+      async retrySave() {
+        if (++attempts < 3) throw problem(503, 'EDIT_OUTCOME_UNKNOWN');
+        return {revision: 2, replayed:true};
+      },
+    };
+  };
+  const revision = await savePayload(doc.api, 'work', previous, {amount:12}, async retry => (await retry())!);
+  expect([revision, prepared, attempts, doc.commands.length]).toEqual([2,1,3,0]);
+});
+
+test('rejects an order write if a new supplier assignment commits after the last catalog read', async () => {
+  const doc = memoryDocument('doc', true);
+  doc.enableBatches();
+  doc.state.linked = false;
+  const state = rebalanceAppState();
+  state.workspaceId = 'doc';
+  state.workspaceRevision = 1;
+  state.edits = [];
+  const catalog = createSupplierCatalog(state)!;
+  doc.seed(await seedPayload('catalog', sharedCatalogFromLocal(catalog)));
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: null, catalogSource: null }));
+  const buyer = new OrdersDocument(doc.api);
+  const peer = new OrdersDocument(doc.api);
+  await Promise.all([buyer.loadSession(), peer.loadSession()]);
+  const edit = await buyer.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  const assignment = await peer.beginCatalogAssignment('SKU1', () => {});
+  const supplier = catalog.suppliers!.find(name => name !== assignment.assignment?.primary)!;
+  doc.state.fail = async (item, phase) => {
+    if (item.collection !== 'work' || phase !== 'before') return;
+    doc.state.fail = undefined;
+    await assignment.save({ kind: 'set-primary', skuCodes: ['SKU1'], supplier });
+  };
+  await expect(edit.save(18)).rejects.toMatchObject({ cause: { code: 'DEPENDENCY_CHANGED' } });
+  const result = await buyer.loadSession();
+  expect(result.workspace?.data.edits).toEqual([]);
+  expect(result.catalog?.assignments.find(row => row.skuCode === 'SKU1')?.primary).toBe(supplier);
 });
