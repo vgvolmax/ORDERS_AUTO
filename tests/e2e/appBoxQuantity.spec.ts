@@ -39,8 +39,9 @@ async function pauseWorkUpdate(page: Page, matches: (recordId: string) => boolea
   const isUpdate = (request: Request) => {
     if (request.method() !== 'POST' || !request.url().endsWith('/working-document')) return false;
     const body = request.postDataJSON();
-    return body?.method === 'command' && body.input?.kind === 'update' &&
-      body.input?.collection === 'work' && matches(body.input.recordId);
+    return body.method === 'command' && body.input.kind === 'batch' &&
+      body.input.operations.some((op: {kind:string; collection:string; recordId:string}) =>
+        op.kind === 'update' && op.collection === 'work' && matches(op.recordId));
   };
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -162,6 +163,9 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await expect(bQty).not.toHaveClass(/appbox-quantity-busy/);
     await expect(b.getByRole('tooltip')).toHaveCount(0);
     await expect(neighbor).toHaveValue('18');
+    const exportCsv = a.getByRole('button', { name: 'Скачать CSV заказа', exact: true });
+    await exportCsv.click();
+    await expect(a.getByRole('dialog', { name: 'Состав заказа' }).getByText(/Коллега редактирует/)).toBeVisible();
     await neighbor.press('Escape');
     await expect(neighbor).toHaveValue('20');
     const aNeighbor = a.getByLabel('Количество SKU2', { exact: true });
@@ -180,14 +184,17 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     // The underlying page must be usable after both dialogs close together.
     await b.getByRole('button', { name: /^Все заказы / }).first().click({ timeout: 5000 });
 
+    await expect(exportCsv).toBeEnabled();
     const delayedQty = await pauseWorkUpdate(page, id => id.startsWith('00000000-0001-8'));
     try {
       await aQty.click();
       await expect(aQty).toBeEditable();
       await aQty.fill('11');
+      await expect(exportCsv).toBeDisabled();
       const started = delayedQty.waitForStart();
       await aQty.press('Enter');
       await started;
+      await expect(exportCsv).toBeDisabled();
       await neighbor.click();
       await expect(neighbor).toBeEditable();
       await neighbor.fill('17');
@@ -200,6 +207,46 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
       delayedQty.resume();
     }
     await expect(bQty).toHaveValue('11');
+    await expect(exportCsv).toBeEnabled();
+
+    // AppBox commits the quantity, then both automatic replies disappear.
+    const writes: unknown[] = [];
+    const endpoint = '**/api/apps/*/working-document';
+    const loseReplies = async (route: Route) => {
+      const { method, input } = route.request().postDataJSON();
+      if (method !== 'command' || input.kind !== 'batch' ||
+          !input.operations.some((op: {kind:string; recordId:string}) =>
+            op.kind === 'update' && op.recordId.startsWith('00000000-0001-8'))) return route.fallback();
+      writes.push(input);
+      const ack = await route.fetch();
+      expect(ack.ok(), await ack.text()).toBe(true);
+      if (writes.length <= 2) return route.fulfill({
+        status: 503, json: { code: 'INTERNAL', message: 'Нет ответа', requestId: 'test' },
+      });
+      expect(await ack.json()).toMatchObject({ replayed: true });
+      await route.fulfill({ response: ack });
+    };
+    await page.route(endpoint, loseReplies);
+    await aQty.click();
+    await expect(aQty).toBeEditable();
+    await aQty.fill('10');
+    await aQty.press('Enter');
+    const verify = a.getByRole('dialog', { name: 'Состав заказа' }).getByRole('button', { name: 'Проверить сохранение' });
+    await expect(verify).toBeVisible();
+    await expect(exportCsv).toBeDisabled();
+    await expect(bQty).toHaveValue('10');
+    await verify.click();
+    await expect(exportCsv).toBeEnabled();
+    await page.unroute(endpoint, loseReplies);
+    expect(writes).toEqual([writes[0], writes[0], writes[0]]);
+    expect(writes[0]).toMatchObject({ checks: expect.arrayContaining([
+      expect.objectContaining({ collection: 'catalog', scope: 'base' }),
+    ]) });
+    const download = page.waitForEvent('download', {timeout: 6000});
+    await exportCsv.click();
+    const csv = await readFile(await (await download).path(), 'utf8');
+    expect(csv.split(/\r?\n/).find(row => row.startsWith('SKU1;'))?.split(';')[5]).toBe('10');
+    await expect(a.getByRole('button', { name: 'Скачать CSV ещё раз' })).toBeEnabled();
     await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
 
@@ -259,8 +306,8 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
       const request = response.request();
       if (request.method() !== 'POST' || !request.url().endsWith('/working-document')) return false;
       const body = request.postDataJSON();
-      return body?.method === 'command' && body.input?.kind === 'update' &&
-        body.input?.collection === 'work' && body.input.recordId.startsWith('00000000-0003-8');
+      return body.method === 'command' && body.input.kind === 'batch' &&
+        body.input.operations[0]?.recordId.startsWith('00000000-0003-8');
     });
     await recipient(a).selectOption('BELOW_MAX');
     expect((await conditionSaved).ok()).toBe(true);
