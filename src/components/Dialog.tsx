@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -6,6 +8,13 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+
+// The page behind the active layer is inert, including its recovery button.
+export const DialogNotice = createContext<ReactNode>(null);
+export function ModalNotice() {
+  return useContext(DialogNotice);
+}
+
 const stack: HTMLElement[] = [];
 const originalInert = new Map<HTMLElement, boolean>();
 let originalOverflow = '';
@@ -113,6 +122,7 @@ export function Dialog({
   const ref = useRef<HTMLElement>(null),
     id = useId();
   useModalLayer(ref, onClose);
+  const notice = useContext(DialogNotice);
   return createPortal(
     <div
       className="modal-backdrop"
@@ -135,7 +145,7 @@ export function Dialog({
           </button>
         </div>
         <div className="modal-body">{children}</div>
-        {actions && <div className="modal-actions">{actions}</div>}
+        {(actions || notice) && <div className="modal-actions">{notice}{actions}</div>}
       </section>
     </div>,
     document.body,

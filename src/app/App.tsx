@@ -18,7 +18,7 @@ import { attachSupplierCatalog } from './catalogSession';
 import { useBeforeUnloadWarning } from './useBeforeUnloadWarning';
 import { usePageScroll } from './usePageScroll';
 import { AppToast } from '../components/AppToast';
-import { Dialog } from '../components/Dialog';
+import { Dialog, DialogNotice } from '../components/Dialog';
 import { Button } from '../components/ui';
 import { ordersDocument, type OrdersDocument } from '../appbox/ordersDocument';
 import { createQuantityEditor } from '../appbox/quantityEditor';
@@ -58,19 +58,37 @@ export function App() {
       return saved;
     } };
   }, shared.saves.setDraft), [shared]);
-  useBeforeUnloadWarning(useSyncExternalStore(quantityEditor?.subscribe ?? noQuantitySubscription,
-    quantityEditor?.hasDirty ?? noQuantityDraft));
+  const quantityDirty = useSyncExternalStore(quantityEditor?.subscribe ?? noQuantitySubscription,
+    quantityEditor?.hasDirty ?? noQuantityDraft);
+  const savingShared = useSyncExternalStore(shared?.saves.subscribe ?? noQuantitySubscription,
+    shared?.saves.pending ?? noQuantityDraft);
+  useBeforeUnloadWarning(quantityDirty || savingShared);
   const [checkingSave, setCheckingSave] = useState(false);
   const [checkNeeded, setCheckNeeded] = useState(false);
   useEffect(() => {
     if (!shared) return;
+    const stopWatching = shared.observeSaves();
     const disconnect = connectHostAutosave(shared.saves);
     const unsubscribe = shared.saves.subscribe(() => setCheckNeeded(shared.saves.needsCheck()));
-    return () => { unsubscribe(); disconnect?.(); };
+    return () => { unsubscribe(); disconnect?.(); stopWatching(); };
   }, [shared]);
   const [sharedSession, setSharedSession] = useState<RemoteSession>();
   const [remoteChanged, setRemoteChanged] = useState(false);
   const [refreshError, setRefreshError] = useState('');
+  const actionBlocked = checkNeeded ? 'Сначала проверьте сохранение в AppBox.'
+    : savingShared ? 'Дождитесь сохранения изменений.'
+    : quantityDirty ? 'Сохраните или отмените правку количества.'
+    : refreshError || (remoteChanged ? 'Обновите данные сеанса.' : '');
+  // An export may spend several seconds building a file. Check live state again
+  // immediately before download, even if the click came from an older render.
+  const currentBlock = useRef(actionBlocked);
+  currentBlock.current = actionBlocked;
+  const checkAction = () => {
+    if (shared && session.current?.getState().catalog?.revision !== state.catalog?.revision)
+      throw new WorkspaceConflictError('Справочник изменился. Проверьте данные и повторите действие.');
+    if (shared && (currentBlock.current || shared.saves.pending() || quantityEditor?.hasDirty()))
+      throw new WorkspaceConflictError(currentBlock.current || 'Завершите правку и повторите действие.');
+  };
   const [invoiceContext, setInvoiceContext] = useState<{
     workspaceId: string; sourceId?: string | undefined; orderIds?: string[] | undefined; sequence: number;
   } | null>(null);
@@ -233,6 +251,7 @@ export function App() {
             createWorkspaceSession({
               initial,
               save: saveWorkspace,
+              atomicPosting: Boolean(shared),
               saveView: saveWorkspaceView,
               ...(shared && { async loadLatest() {
                 const prepared = await shared.prepareSession();
@@ -275,15 +294,16 @@ export function App() {
     if (!owner) return;
     let current = true;
     let sourceCheckAt = 0;
+    let refreshRequired = false;
     const active = () => current && owner === session.current;
     const check = createSessionRefresh(async reasons => {
       const confirmed = reasons.has('confirmed-work') || reasons.has('confirmed-catalog');
       if (!active() || (!confirmed && pendingWrites.current !== 0)) return;
       const workChanged = reasons.has('work') || reasons.has('confirmed-work');
-      const checkSource = reasons.has('source') || reasons.has('confirmed-catalog') ||
+      const checkSource = refreshRequired || reasons.has('source') || reasons.has('confirmed-catalog') ||
         (reasons.has('poll') && Date.now() - sourceCheckAt >= 8000);
       try {
-        const changed = workChanged || confirmed || await shared.hasUpdate(checkSource);
+        const changed = refreshRequired || workChanged || confirmed || await shared.hasUpdate(checkSource);
         if (!active()) return;
         if (changed) {
           let deferred = true;
@@ -303,7 +323,10 @@ export function App() {
             deferred = false;
             return { ...next, page: saved.page };
           });
-          if (active()) setRemoteChanged(deferred);
+          if (active()) {
+            refreshRequired = deferred;
+            setRemoteChanged(deferred);
+          }
         } else {
           setRemoteChanged(false);
         }
@@ -312,15 +335,23 @@ export function App() {
           setRefreshError('');
         }
       } catch {
-        if (active()) setRefreshError('Не удалось проверить актуальность сеанса AppBox.');
+        refreshRequired = true;
+        if (active()) setRefreshError(confirmed
+          ? 'Изменения сохранены. Не удалось обновить данные сеанса.'
+          : 'Не удалось проверить актуальность сеанса AppBox.');
       }
     });
     refreshShared.current = check;
     const watcher = shared.watchQuantities(() => updateBusyCells(value => value + 1),
-      scope => void check(scope === 'catalog' ? 'source' : 'work'));
-    const timer = window.setInterval(() => void check('poll'), watcher.watchingWork ? 8000 : 2500);
+      scope => void check(scope === 'catalog' ? 'source' : 'work'),
+      () => {
+        refreshRequired = true;
+        if (active()) setRefreshError('Не удалось проверить актуальность сеанса AppBox.');
+      }, () => refreshRequired);
+    const timer = watcher.fullCoverage ? undefined
+      : window.setInterval(() => void check('poll'), watcher.watchingWork ? 8000 : 2500);
     const focused = () => void check('source');
-    window.addEventListener('focus', focused);
+    if (!watcher.fullCoverage) window.addEventListener('focus', focused);
     return () => {
       current = false;
       watcher.stop();
@@ -416,6 +447,7 @@ export function App() {
   const postTransfers: Store['postTransfers'] = async (revision, patch) => {
     if (!owner || owner !== session.current) throw new WorkspaceConflictError();
     try {
+      checkAction();
       await runSaving(() => owner.postTransfers(revision, patch));
     } catch (error) {
       if (shared && error instanceof WorkspaceConflictError && owner === session.current) setRemoteChanged(true);
@@ -435,6 +467,7 @@ export function App() {
 
   const sharedStore = shared && sharedSession ? {
     team: sharedSession.document.workspace?.name ?? null,
+    actionBlocked, checkAction,
     editable: sharedSession.document.role !== 'view',
     ...(sharedSession.document.workspaceSessionRole !== undefined && {
       sessionEditable: sharedSession.document.workspaceSessionRole === 'edit',
@@ -516,17 +549,18 @@ export function App() {
   } : undefined;
   const viewingCatalog = state.page === 'suppliers' && sharedStore?.catalogRevision != null;
   const viewingInvoiceDraft = state.page === 'invoices' && hasInvoiceDraft;
-  const statusTone = checkNeeded ? 'error' : pending
+  const statusTone = checkNeeded || refreshError || remoteChanged ? 'error' : pending || savingShared
     ? 'busy'
     : state.storageError
       ? 'error'
-      : viewingInvoiceDraft || (state.workspaceRevision < 0 && !viewingCatalog)
+      : quantityDirty || viewingInvoiceDraft || (state.workspaceRevision < 0 && !viewingCatalog)
         ? 'idle'
         : 'saved';
   const status = {
     busy: viewingCatalog ? 'Сохранение справочника…' : 'Сохранение сеанса…',
-    error: checkNeeded ? 'Сохранение требует проверки' : 'Изменения не сохранены',
-    idle: viewingInvoiceDraft ? 'Черновик сверки не сохранён' : 'Начните с загрузки отчётов',
+    error: checkNeeded ? 'Сохранение требует проверки'
+      : refreshError || remoteChanged ? 'Требуется обновление данных' : 'Изменения не сохранены',
+    idle: quantityDirty ? 'Есть несохранённая правка' : viewingInvoiceDraft ? 'Черновик сверки не сохранён' : 'Начните с загрузки отчётов',
     saved: sharedStore ? !sharedStore.editable ? 'AppBox · Только просмотр'
       : viewingCatalog ? 'Справочник сохранён в AppBox' : 'Сеанс сохранён в AppBox'
       : 'Сеанс сохранён на этом компьютере',
@@ -558,6 +592,7 @@ export function App() {
     <StoreContext.Provider
       value={{ state, set, commit, postTransfers, saving: pending > 0 || Boolean(posting), ...(sharedStore ? { shared: sharedStore } : { restore }) }}
     >
+      <DialogNotice.Provider value={saveRecovery}>
       <div className="shell">
         <WorkspaceSidebar {...navigation} />
         <div className="content">
@@ -573,7 +608,7 @@ export function App() {
             <div className="alert" role="status">
               {sharedStore.sourceUnavailable ? 'Общий справочник недоступен. Проверьте источник в AppBox.' :
                 remoteChanged ? 'В AppBox есть обновления сеанса или справочника.' : refreshError}{' '}
-              <button className="link" disabled={pending > 0} onClick={refreshSession}>
+              <button className="link" disabled={pending > 0 || savingShared || quantityDirty} onClick={refreshSession}>
                 Обновить данные
               </button>
             </div>
@@ -584,7 +619,7 @@ export function App() {
               {!sharedStore && 'При конфликте другой вкладки откройте сохранённый сеанс заново.'}{' '}
               <button
                 className="link"
-                disabled={pending > 0}
+                disabled={pending > 0 || savingShared || quantityDirty}
                 onClick={refreshSession}
               >
                 Открыть сохранённый сеанс
@@ -629,7 +664,6 @@ export function App() {
                 onDirtyChange={markInvoiceDirty}
                 onDraftSelection={rememberInvoiceSelection}
                 active={state.page === 'invoices'}
-                saveRecovery={saveRecovery}
                 initialHistory={!state.minMax && Boolean(sharedSession?.document.workspace)}
               />
             </div>
@@ -663,6 +697,7 @@ export function App() {
         )}
         {state.toast && <AppToast message={state.toast} />}
       </div>
+      </DialogNotice.Provider>
     </StoreContext.Provider>
   );
 }

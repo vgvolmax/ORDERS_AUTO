@@ -1,3 +1,4 @@
+import { WorkspaceConflictError } from '../../domain/workspace';
 import { activeTransferPosting, ordersNeedRecalculation, unappliedTransferMessage } from '../../domain/transferPosting';
 import { moneySum } from '../../domain/money';
 import { VirtualTable } from '../../components/VirtualTable';
@@ -100,7 +101,8 @@ const REBALANCE_TAB_ICONS = {
 } as const;
 export function RebalancingPage() {
   const store = useStore(),
-    { state, set, saving } = store,
+    { state, set } = store,
+    saving = store.saving || Boolean(store.shared?.actionBlocked),
     d = useDerivedState(state),
     r = state.rebalance;
   const policies = d.quantityPolicies;
@@ -521,7 +523,9 @@ export function RebalancingPage() {
   }
   async function verifyExportRevision(): Promise<void> {
     if (!store.commit) return;
+    store.shared?.checkAction?.();
     const active = await readActiveWorkspaceRevision();
+    store.shared?.checkAction?.();
     if (
       active?.workspaceId !== state.workspaceId ||
       active.revision !== state.workspaceRevision ||
@@ -538,7 +542,7 @@ export function RebalancingPage() {
     try {
       await action();
     } catch (e) {
-      setError(e instanceof StaleRebalanceExportError ? e.message : fallback);
+      setError(e instanceof StaleRebalanceExportError || e instanceof WorkspaceConflictError ? e.message : fallback);
     } finally {
       setBusy(false);
     }

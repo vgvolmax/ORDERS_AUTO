@@ -20,13 +20,14 @@ export function OrderRecalculationButton({
   const readOnly = shared?.sessionEditable === false || shared?.editable === false;
   if (readOnly || !ordersNeedRecalculation(state.rebalance)) return null;
 
-  const blocked = disabled || saving || recalculating || Boolean(activeTransferPosting(state.rebalance));
+  const blocked = disabled || saving || Boolean(shared?.actionBlocked) || recalculating || Boolean(activeTransferPosting(state.rebalance));
   async function recalculate(trigger: HTMLButtonElement) {
     if (blocked) return;
     const hadFocus = document.activeElement === trigger;
     setRecalculating(true);
     setError('');
     try {
+      shared?.checkAction?.();
       const patch = (current: AppState): Partial<AppState> => {
         if (
           current.workspaceId !== state.workspaceId ||

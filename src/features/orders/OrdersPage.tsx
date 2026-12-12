@@ -94,7 +94,8 @@ export function OrdersPage({
   exportRecoveryStored?: boolean;
   onPendingExportChange?: (record: OrderExportRecord | null) => Promise<void>;
 } = {}) {
-  const { state, set, commit, saving, shared } = useStore();
+  const { state, set, commit, saving: writing, shared } = useStore();
+  const saving = writing || Boolean(shared?.actionBlocked);
   const staleOrders = ordersNeedRecalculation(state.rebalance);
   const readOnly = shared?.sessionEditable === false || shared?.editable === false;
   const posting = activeTransferPosting(state.rebalance);
@@ -205,7 +206,7 @@ export function OrdersPage({
   const exportRecovery = pendingExport && (
     <Alert tone="warning">
       Скачивание запущено. Версия выгрузки не записалась в сеанс.{' '}
-      <Button className="secondary" disabled={Boolean(busy || saving || readOnly)} onClick={() => void retryExportRecord()}>
+      <Button className="secondary" disabled={Boolean(busy || writing || readOnly)} onClick={() => void retryExportRecord()}>
         Повторить запись отметки
       </Button>
       {readOnly && <small> Для записи нужно право редактирования.</small>}
@@ -218,10 +219,15 @@ export function OrdersPage({
     ? selectedSupplierOrders.filter(canOpenReconciliation).map((order) => order.id)
     : [];
 
-  async function verifyExportRevision(): Promise<void> {
+  async function verifyExportRevision(target: readonly Order[]): Promise<void> {
     if (staleOrders) throw new StaleOrderExportError(recalculateMessage);
     if (!commit) return;
-    const active = await readActiveWorkspaceRevision();
+    shared?.checkAction?.();
+    const suppliers = new Set(target.map(order => order.supplier));
+    const affectedOrders = state.settings.thresholdMode === 'SUPPLIER_TOTAL'
+      ? orders.filter(order => suppliers.has(order.supplier)) : target;
+    const active = await readActiveWorkspaceRevision(affectedOrders);
+    shared?.checkAction?.();
     if (
       active?.workspaceId !== state.workspaceId ||
       active.revision !== state.workspaceRevision ||
@@ -232,7 +238,7 @@ export function OrdersPage({
   }
 
   function reportExportError(error: unknown, message: string) {
-    const detail = error instanceof StaleOrderExportError ? error.message : message;
+    const detail = error instanceof StaleOrderExportError || error instanceof WorkspaceConflictError ? error.message : message;
     setExportError(detail);
     set({ toast: detail });
   }
@@ -297,7 +303,7 @@ export function OrdersPage({
   }
 
   async function retryExportRecord() {
-    if (!pendingExport || busy || saving || readOnly) return;
+    if (!pendingExport || busy || writing || readOnly) return;
     setBusy('Запись отметки…');
     try {
       const skipped = await markExported(pendingExport);
@@ -318,7 +324,7 @@ export function OrdersPage({
     setExportError('');
     setBusy(`Формирование ${target.length} CSV…`);
     try {
-      await downloadReadyOrdersZip(target, verifyExportRevision);
+      await downloadReadyOrdersZip(target, () => verifyExportRevision(target));
       await recordDownload(target, mode === 'REVIEWED'
         ? `Скачивание ZIP проверенных заказов запущено: ${target.length} CSV.`
         : `Скачивание ZIP запущено: ${target.length} CSV.`);
@@ -352,7 +358,7 @@ export function OrdersPage({
         mode,
         state.minMax?.skus.map(({ code }) => code),
       );
-      await verifyExportRevision();
+      await verifyExportRevision(supplierOrders);
       save(
         new Blob([buffer], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -480,6 +486,7 @@ export function OrdersPage({
       };
     };
     try {
+      shared?.checkAction?.();
       if (commit) await commit(patch, checkOrderReview(orderIds, reviewed));
       else set(patch);
       return true;
@@ -509,7 +516,7 @@ export function OrdersPage({
 
     setBusy('Формирование CSV…');
     try {
-      await verifyExportRevision();
+      await verifyExportRevision([order]);
       downloadCsv(order);
       await recordDownload([order], `Скачивание CSV заказа ${order.branch} → ${order.supplier} запущено.`, allowBelowThreshold);
     } catch (error) {

@@ -171,6 +171,7 @@ export function createWorkspaceSession({
   save,
   saveView,
   loadLatest,
+  atomicPosting = false,
   recoverCatalog = async (data) => createSupplierCatalog(data),
   publish,
   id = () => crypto.randomUUID(),
@@ -184,6 +185,7 @@ export function createWorkspaceSession({
   ) => Promise<void>;
   saveView?: (id: string, previous: WorkspaceView, next: WorkspaceView) => Promise<void>;
   loadLatest?: () => Promise<AppState | null>;
+  atomicPosting?: boolean;
   recoverCatalog?: (data: WorkspaceData) => Promise<SupplierCatalog | null>;
   publish: (state: AppState) => void;
   id?: () => string;
@@ -387,6 +389,11 @@ export function createWorkspaceSession({
       const operation = tail.then(async () => {
         assertTransferPostingAvailable(state.rebalance);
         if (state.workspaceRevision !== expectedRevision) throw new WorkspaceConflictError();
+        if (atomicPosting) {
+          const update = patch(state);
+          await persist({ ...update, rebalance: { ...(update.rebalance ?? state.rebalance), transferPosting: undefined } }, state);
+          return;
+        }
         const token = id();
         await persist({
           rebalance: {

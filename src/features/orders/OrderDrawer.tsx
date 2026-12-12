@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { moneySum } from '../../domain/money';
-import { Dialog, useModalLayer } from '../../components/Dialog';
+import { Dialog, ModalNotice, useModalLayer } from '../../components/Dialog';
 import type { OrderLine, ValidationIssue } from '../../domain/types';
 import type { WorkflowOrder } from '../../app/selectors';
 import { useCloseQuantityEditor } from '../../components/useCloseQuantityEditor';
@@ -208,6 +208,7 @@ export function OrderDrawer({
           Последняя выгрузка: {lastExport.totalAmount === null ? 'сумма неизвестна' : money(lastExport.totalAmount)}
           {lastExport.exportedAt && ` · ${new Date(lastExport.exportedAt).toLocaleString('ru-RU')}`}
         </p>}
+        <ModalNotice />
         {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
         {exportError && <Alert tone="danger">{exportError}</Alert>}
         {exportRecovery}

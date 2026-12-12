@@ -1,5 +1,6 @@
 // Working Document field mutations require a server-issued editing lease. A small header publishes a complete
 // immutable generation in one mutation, even when the value spans many AppBox records.
+import { confirmedSave, prepareWrite, reference, type AwaitReceipt, type BatchInput, type BeforePublish, type PreparedBatch } from './batch';
 import { blockBytes, rawLength, workspacePieces, type Block } from './workspaceBlocks';
 
 export type Collection = 'work' | 'catalog' | 'invoices';
@@ -82,10 +83,13 @@ export interface WorkingSession {
 export interface WorkingDocumentStore {
   read(query: DocumentPageQuery): Promise<DocumentPage>;
   command(input: Command): Promise<Receipt>;
+  prepareBatch?(input: BatchInput): PreparedBatch;
+  watchSaveState?(listener: (state: { saving: number; unknown: number }) => void): () => void;
   beginEdit?(address: FieldLeaseAddress, onLost?: (error: Error) => void): Promise<FieldLease>;
   editField?(input: { action: 'renew'; token: string }): Promise<unknown>;
   changes?(after: number): Promise<DocumentChanges>;
   watchChanges?(options: {
+    refreshOnSave?: boolean;
     revision: () => number;
     onChange: (changes: DocumentChanges) => void;
     onError?: (error: Error) => void;
@@ -191,7 +195,7 @@ function retryable(error: unknown): boolean {
   return typeof status !== 'number' || status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
-async function write(api: WorkingDocumentStore, command: Command, beforeRetry?: () => Promise<void>) {
+async function write(api: WorkingDocumentStore, command: Command) {
   try {
     return await api.command(command);
   } catch (error) {
@@ -199,7 +203,6 @@ async function write(api: WorkingDocumentStore, command: Command, beforeRetry?: 
     // The first write may have arrived before the retry. AppBox returns the same receipt for
     // the same command id and contents instead of applying the mutation twice.
     try {
-      await beforeRetry?.();
       return await api.command(command);
     } catch (outcome) {
       throw new UnknownWrite(outcome);
@@ -665,8 +668,8 @@ async function reclaimStaged(
 
 export async function savePayload<T>(
   api: WorkingDocumentStore, collection: Collection, previous: PayloadSnapshot<unknown>, value: T,
-  awaitReceipt?: (replay: () => Promise<number | undefined>) => Promise<number>,
-  beforePublish?: () => Promise<void>,
+  awaitReceipt?: AwaitReceipt,
+  beforePublish?: BeforePublish,
 ): Promise<number> {
   if (previous.document.role === 'view') throw new Error('Рабочий документ доступен только для просмотра.');
   await retryCleanup(api, collection);
@@ -683,7 +686,7 @@ export async function savePayload<T>(
     if (previous.records.reduce((n, r) => n + recordBytes(r.values.payload), 0) +
         fixed.stagedBytes + fixed.headerBytes > maxDocumentBytes ||
         previous.records.length + fixed.staged.length > maxDocumentRecords) {
-      previous = await alignForLegacyWrite(api, previous, value);
+      previous = await alignForLegacyWrite(api, previous, value, awaitReceipt);
       next = await plan(previous, true);
     } else next = fixed;
   }
@@ -720,7 +723,7 @@ function requiresLegacyAlignment(records: WorkingRecord[], next: Generation) {
 // equivalent partitions of the OLD JSON in bounded batches before the business
 // commit. Readers always see the previous complete report until its final CAS.
 async function alignForLegacyWrite(
-  api: WorkingDocumentStore, snapshot: PayloadSnapshot<unknown>, value: unknown,
+  api: WorkingDocumentStore, snapshot: PayloadSnapshot<unknown>, value: unknown, awaitReceipt?: AwaitReceipt,
 ): Promise<PayloadSnapshot<unknown>> {
   const json = JSON.stringify((value as { workspace: unknown }).workspace);
   const target = encoder.encode(json);
@@ -737,7 +740,7 @@ async function alignForLegacyWrite(
     async function flush() {
       if (!run) return;
       records = await alignRange(api, snapshot.document.id, records, name, bytes,
-        at - run * blockBytes, at);
+        at - run * blockBytes, at, awaitReceipt);
       run = 0;
     }
     const free = maxDocumentBytes - records.reduce((sum, row) => sum + recordBytes(row.values.payload), 0);
@@ -762,7 +765,7 @@ async function alignForLegacyWrite(
 
 async function alignRange(
   api: WorkingDocumentStore, documentId: string, records: WorkingRecord[], name: string,
-  bytes: Uint8Array, from: number, to: number,
+  bytes: Uint8Array, from: number, to: number, awaitReceipt?: AwaitReceipt,
 ) {
   const head = records.find(row => row.id === payloadHeaderId)!;
   const header = parseHeader(head.values.payload);
@@ -797,7 +800,7 @@ async function alignRange(
   for (let pos = from; pos < to; pos += blockBytes) await add(pos, pos + blockBytes);
   await add(to, end);
   section[1] = [...ids.slice(0, first), ...replacement, ...ids.slice(last)];
-  const revision = await publishGeneration(api, 'work', records, generation(header.sections, staged));
+  const revision = await publishGeneration(api, 'work', records, generation(header.sections, staged), awaitReceipt);
   const next = await updatedRecords(api, 'work', records, documentId, replacement.length);
   if (next.records.find(row => row.id === payloadHeaderId)?.fieldRevisions.payload !== revision)
     throw Object.assign(new Error('Workspace changed during save'), { code: 'FIELD_REVISION_CHANGED' });
@@ -806,8 +809,8 @@ async function alignRange(
 
 async function publishGeneration(
   api: WorkingDocumentStore, collection: Collection, records: WorkingRecord[], next: Generation,
-  awaitReceipt?: (replay: () => Promise<number | undefined>) => Promise<number>,
-  beforePublish?: () => Promise<void>,
+  awaitReceipt?: AwaitReceipt,
+  beforePublish?: BeforePublish,
 ) {
   const priorHeader = records.find(({ id }) => id === payloadHeaderId);
   const activeIds = priorHeader && chunkIds(parseHeader(priorHeader.values.payload));
@@ -819,9 +822,15 @@ async function publishGeneration(
     priorBytes + next.stagedBytes + Math.max(0, next.headerBytes - (priorHeader ? recordBytes(priorHeader.values.payload) : 0)),
     records.length + next.staged.length + (priorHeader ? 0 : 1),
   );
+  const nextIds = chunkIds(next.header);
+  const obsolete = active.filter(row => !nextIds.has(row.id));
+  // Leave room for the two headers, their tokens, checks and SDK envelope.
+  // Larger files keep their immutable blocks invisible until the header swap.
+  const inline = api.prepareBatch && next.staged.length + obsolete.length <= 98 &&
+    next.stagedBytes + next.headerBytes <= 768 * 1024;
   const attempted = new Map<string, string>();
   try {
-    for (let index = 0; index < next.staged.length; index += writeBatchSize) {
+    for (let index = 0; !inline && index < next.staged.length; index += writeBatchSize) {
       const group = next.staged.slice(index, index + writeBatchSize);
       for (const { recordId, values } of group) attempted.set(recordId, values.payload);
       const result = await Promise.allSettled(group.map(({ recordId, values }) => write(api, {
@@ -835,74 +844,53 @@ async function publishGeneration(
     throw error;
   }
 
-  const headerRecord = { commandId: crypto.randomUUID(), collection, recordId: payloadHeaderId };
   let edit: FieldLease | undefined;
-  const command: Command = { ...headerRecord, kind: 'insert', values: { payload: next.payload } };
-  const retryPublish = () => edit ? edit.retrySave() : api.command(command);
+  let operation: PreparedBatch | undefined;
   let revision: number;
   try {
     if (priorHeader) {
       edit = await beginPayloadEdit(api, collection, priorHeader);
       if (edit.record.fieldRevisions.payload !== priorHeader.fieldRevisions.payload)
         throw Object.assign(new Error('Рабочий документ изменился перед сохранением.'), { code: 'FIELD_REVISION_CHANGED' });
-      await beforePublish?.();
-      try {
-        revision = (await edit.save(next.payload)).revision;
-      } catch (error) {
-        if (!edit.pending) throw error;
-        // Invoice publication is tied to a separate, expiring source reservation.
-        try {
-          if (collection === 'invoices') await beforePublish?.();
-          revision = (await retryPublish()).revision;
-        } catch (outcome) {
-          if (!edit.pending) throw outcome;
-          throw new UnknownWrite(outcome);
-        }
-      }
-    } else {
-      await beforePublish?.();
-      revision = (await write(api, command, beforePublish)).revision;
     }
+    const guard = await beforePublish?.();
+    const inserts = inline ? [...next.staged] : [];
+    const updates = [...(guard?.updates ?? [])];
+    if (edit) updates.push({ edit, value: next.payload });
+    else inserts.push({ collection, recordId: payloadHeaderId, values: { payload: next.payload } });
+
+    operation = !api.prepareBatch && !updates.length && !guard?.checks?.length
+      ? singleInsert(api, inserts[0]!)
+      : prepareWrite(api, { updates, inserts, checks: guard?.checks ?? [],
+        deletes: inline ? obsolete.map(row => reference(collection, row)) : [] });
+    revision = await confirmedSave(operation, awaitReceipt);
   } catch (error) {
-    if (!(error instanceof UnknownWrite)) {
-      await edit?.cancel().catch(() => edit?.finish());
-      await reclaimStaged(api, collection, attempted);
+    if (operation?.pending) {
+      // No interactive recovery callback. A late commit
+      // could still reference the staged blocks, so leave those intact.
+      edit?.finish();
+      throw new UnknownWrite(error);
+    }
+    await edit?.cancel().catch(() => edit?.finish());
+    await reclaimStaged(api, collection, attempted);
+    throw error;
+  }
+  if (!inline) await reclaim(api, collection, obsolete);
+  return revision;
+}
+
+function singleInsert(api: WorkingDocumentStore, row: SeedRecord): PreparedBatch {
+  const command: Command = { ...row, kind: 'insert', commandId: crypto.randomUUID() };
+  let pending = false;
+  const send = async () => {
+    try {
+      const result = await api.command(command);
+      pending = false;
+      return result;
+    } catch (error) {
+      pending = retryable(error);
       throw error;
     }
-    // A timeout may hide a successful header swap. Verify its exact contents before cleanup.
-    const snapshot = await readRecords(api, collection).catch(() => null);
-    const saved = snapshot?.records.find(({ id }) => id === payloadHeaderId);
-    if (saved?.values.payload === next.payload) {
-      edit?.finish();
-      revision = saved.fieldRevisions.payload ?? saved.revision;
-    }
-    else {
-      if (!awaitReceipt) {
-        edit?.finish();
-        throw error;
-      }
-      // A newer generation can hide a successfully committed earlier command in a read.
-      // Ask AppBox for the receipt using the original immutable command.
-      try {
-        revision = await awaitReceipt(async () => {
-          if (collection === 'invoices') await beforePublish?.();
-          try {
-            return (await retryPublish()).revision;
-          } catch (reason) {
-            if (['FIELD_REVISION_CHANGED', 'RECORD_CHANGED', 'RECORD_EXISTS', 'LEASE_LOST', 'FIELD_BUSY'].includes(String(documentErrorCode(reason))))
-              throw reason;
-            return undefined;
-          }
-        });
-      } catch (rejection) {
-        await edit?.cancel().catch(() => edit?.finish());
-        // A rejected recovery can leave the original command in flight. Its
-        // blocks must remain readable if that command has published the header.
-        throw rejection;
-      }
-    }
-  }
-  const nextIds = chunkIds(next.header);
-  await reclaim(api, collection, active.filter(({ id }) => !nextIds.has(id)));
-  return revision;
+  };
+  return { get pending() { return pending; }, save: send, retrySave: send };
 }

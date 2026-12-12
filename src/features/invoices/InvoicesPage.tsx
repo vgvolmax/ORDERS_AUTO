@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { InvoiceSourceChangedError, type InvoiceOrder, type InvoiceOrderBasis } from '../../app/invoiceOrders';
 import { useBeforeUnloadWarning } from '../../app/useBeforeUnloadWarning';
 import { BrandIcon } from '../../components/BrandIcon';
@@ -115,7 +115,6 @@ export function InvoicesPage({
   onDirtyChange,
   onDraftSelection,
   active = true,
-  saveRecovery,
   initialHistory = false,
 }: {
   initialOrderIds?: readonly string[];
@@ -123,7 +122,6 @@ export function InvoicesPage({
   onDirtyChange?: (dirty: boolean) => void;
   onDraftSelection?: (selection: InvoiceDraftSelection | null) => void;
   active?: boolean;
-  saveRecovery?: ReactNode;
   initialHistory?: boolean;
 }) {
   const [basisSelection, setBasisSelection] = useState<{ value: InvoiceOrderBasis; historyId?: string }>({ value: 'preferred' });
@@ -859,7 +857,6 @@ export function InvoicesPage({
           loading={overviewLoading}
           readOnly={historyReadOnly}
           writeBlocked={Boolean(historyBlocked)}
-          saveRecovery={saveRecovery}
           openingSession={openingSession !== null}
           openFeedback={openingSession !== null ? <Alert>Открываем сеанс «{openingSession}»…</Alert>
             : sessionOpenFailed ? <Alert tone="danger">Не удалось открыть сессию. Попробуйте ещё раз.</Alert> : null}
@@ -1127,7 +1124,6 @@ export function InvoicesPage({
         innReadOnly={Boolean(savedParty || detectedInn)}
         unverifiedFileNames={unverifiedFiles.map(({ name }) => name)}
         confirmations={confirmations} noDocuments={!readyFiles.length} busy={historyBusy}
-        saveRecovery={saveRecovery}
         unavailable={activeClosing ? undefined : closingError}
         onClose={() => setClosing(null)} onSave={saveHistory} onConfirm={saveConfirmations} />}
       {confirmation && (

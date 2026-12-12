@@ -24,6 +24,8 @@ export interface HostLifecycle {
 
 export function createAutosaveLifecycle() {
   let active = 0;
+  let sdkPending = 0;
+  const pending = () => active > 0 || receipts.size > 0 || sdkPending > 0;
   let ready = false;
   let acknowledged = false;
   let failure = '';
@@ -34,7 +36,7 @@ export function createAutosaveLifecycle() {
   const inspect = (): DraftState => ({
     dirty: drafts.size > 0,
     changedFields: Math.min(drafts.size, 100_000),
-    pendingOperation: active > 0 || receipts.size > 0,
+    pendingOperation: pending(),
   });
   const message = (error: unknown) =>
     error instanceof Error ? error.message : 'Не удалось сохранить изменения.';
@@ -52,6 +54,7 @@ export function createAutosaveLifecycle() {
           if (pending.some(retry => receipts.has(retry))) return unknown;
           continue;
         }
+        if (!active && sdkPending) return unknown;
         if (!active) return failure ? { status: 'failed', message: failure.slice(0, 500) } : { status: 'confirmed' };
         await new Promise<void>((resolve) => {
           wake = () => {
@@ -81,6 +84,17 @@ export function createAutosaveLifecycle() {
 
   return {
     check,
+    pending,
+    observeSdk() {
+      let previous = 0;
+      return ({ saving, unknown }: { saving: number; unknown: number }) => {
+        const next = saving + unknown;
+        if (previous === next) return;
+        sdkPending += next - previous;
+        previous = next;
+        publish();
+      };
+    },
     needsCheck: () => receipts.size > 0,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -91,7 +105,7 @@ export function createAutosaveLifecycle() {
       const report = () => {
         const draft = inspect();
         const recovery = receipts.size > 0;
-        const phase = recovery ? 'error' : active ? 'saving' : failure ? 'error'
+        const phase = recovery ? 'error' : pending() ? 'saving' : failure ? 'error'
           : !ready ? 'loading' : acknowledged && !draft.dirty ? 'saved' : 'ready';
         const state: UiState = {
           autosave: true, phase,
