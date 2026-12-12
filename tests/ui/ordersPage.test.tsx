@@ -686,3 +686,32 @@ describe('OrdersPage', () => {
     expect(statuses).toHaveTextContent('✋ 1');
   });
 });
+
+it.each(['CSV', 'ZIP', 'Excel'])('does not release %s before the export is confirmed or after rejection', async format => {
+  const prior = globalThis.indexedDB;
+  globalThis.indexedDB = new IDBFactory();
+  try {
+    const state = baseState({ workspaceRevision: 0 });
+    await saveWorkspace(workspaceFromState(state), -1);
+    let reject!: (error: Error) => void;
+    const commit = vi.fn(() => new Promise<void>((_, fail) => { reject = fail; }));
+    const delivered = vi.fn();
+    mocks.downloadReadyOrdersZip.mockImplementationOnce(async (_orders, before) => { await before(); delivered(); });
+    mocks.downloadCsv.mockImplementationOnce(delivered);
+    mocks.save.mockImplementationOnce(delivered);
+    render(<StoreContext.Provider value={{ state, set: () => {}, commit }}><OrdersPage /></StoreContext.Provider>);
+    if (format === 'CSV') fireEvent.click(screen.getByRole('button', { name: /700,00.*Готов/ }));
+    fireEvent.click(screen.getByRole('button', { name: format === 'CSV' ? 'Скачать CSV заказа'
+      : format === 'ZIP' ? /ZIP по всей сети/ : /excel все/i }));
+    await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    expect(delivered).not.toHaveBeenCalled();
+    reject(new Error('Ошибка записи'));
+    expect((await screen.findAllByText(/Скачивание отменено/)).length).toBeGreaterThan(0);
+    expect(delivered).not.toHaveBeenCalled();
+  } finally {
+    globalThis.indexedDB = prior;
+    mocks.downloadCsv.mockReset();
+    mocks.save.mockReset();
+    mocks.downloadReadyOrdersZip.mockReset();
+  }
+});

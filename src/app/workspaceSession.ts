@@ -338,12 +338,21 @@ export function createWorkspaceSession({
         }
       }
     }
-    const sharedMetadata = postingReservation ? 'transfer-posting' :
+    let sharedMetadata: WorkspaceSaveOptions['sharedMetadata'] = postingReservation ? 'transfer-posting' :
       Object.keys(update).length === 1 && update.rebalance &&
       previous.rebalance.selectedLineIds !== next.rebalance.selectedLineIds &&
       next.catalog === previous.catalog &&
       sameRebalanceData(previous, next, 'selectedLineIds')
         ? 'transfer-selection' : undefined;
+    if (update.exportedOrders && update.exportedOrderIds && Object.keys(update).length === 2) {
+      const prior = new Set(previous.exportedOrders);
+      const exported = update.exportedOrders.filter(order => !prior.has(order));
+      const ids = new Set(exported.map(order => order.id));
+      const suppliers = new Set(exported.map(order => order.supplier));
+      // Include zero-quantity lines and all branches contributing to a shared minimum.
+      sharedMetadata = { orderExport: derive(previous).projection.orders.filter(order =>
+        previous.settings.thresholdMode === 'SUPPLIER_TOTAL' ? suppliers.has(order.supplier) : ids.has(order.id)) };
+    }
     reusePurchasingProjection(previous, next);
     const stored = workspaceFromState(next);
     if (replaced && previous.workspaceRevision >= 0)

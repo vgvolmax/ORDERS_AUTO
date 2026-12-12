@@ -13,7 +13,6 @@ import { createInitialState } from './initialState';
 import { createWorkspaceSession, isOlderWorkspaceVersion, stateFromWorkspace } from './workspaceSession';
 import { loadActiveWorkspace, loadWorkspaceFile, saveWorkspace, saveWorkspaceView } from '../persistence/workspaces';
 import { loadOrCreateSupplierCatalog, recoverSupplierCatalog } from '../persistence/supplierCatalog';
-import { loadOrderExportRecovery, saveOrderExportRecovery, type OrderExportRecord } from '../persistence/orderExportRecovery';
 import { attachSupplierCatalog } from './catalogSession';
 import { useBeforeUnloadWarning } from './useBeforeUnloadWarning';
 import { usePageScroll } from './usePageScroll';
@@ -117,22 +116,6 @@ export function App() {
     invoiceDirty.current = dirty;
     reportInvoiceDraft();
   }, [reportInvoiceDraft]);
-  const orderExportKey = JSON.stringify([state.workspaceId, state.snapshotId]);
-  const [loadedOrderExportKey, setLoadedOrderExportKey] = useState('');
-  const [pendingOrderExports, setPendingOrderExports] = useState(() =>
-    new Map<string, { record: OrderExportRecord; stored: boolean }>());
-  const hasOrders = Boolean(state.minMax);
-  useEffect(() => {
-    if (initializing || !hasOrders) return;
-    let active = true;
-    void loadOrderExportRecovery(orderExportKey).then((record) => {
-      if (active && record) setPendingOrderExports((current) => current.has(orderExportKey) ? current
-        : new Map(current).set(orderExportKey, { record, stored: true }));
-    }).catch(() => undefined).finally(() => {
-      if (active) setLoadedOrderExportKey(orderExportKey);
-    });
-    return () => { active = false; };
-  }, [orderExportKey, initializing, hasOrders]);
   const session = useRef<ReturnType<typeof createWorkspaceSession> | null>(
     null,
   );
@@ -577,17 +560,6 @@ export function App() {
       </button>
     </div>
   ) : null;
-  const pendingOrderExport = pendingOrderExports.get(orderExportKey);
-  const rememberOrderExport = async (record: OrderExportRecord | null) => {
-    const stored = await saveOrderExportRecovery(orderExportKey, record).then(() => true, () => false);
-    setPendingOrderExports((current) => {
-      const next = new Map(current);
-      if (record) next.set(orderExportKey, { record, stored });
-      else next.delete(orderExportKey);
-      return next;
-    });
-  };
-
   return (
     <StoreContext.Provider
       value={{ state, set, commit, postTransfers, saving: pending > 0 || Boolean(posting), ...(sharedStore ? { shared: sharedStore } : { restore }) }}
@@ -649,10 +621,6 @@ export function App() {
           ) : state.page === 'invoices' ? null : (
             <OrdersPage
               onReconcile={(orderIds) => openInvoiceSource(undefined, orderIds)}
-              pendingExport={pendingOrderExport?.record ?? null}
-              restoringExport={hasOrders && loadedOrderExportKey !== orderExportKey}
-              exportRecoveryStored={pendingOrderExport?.stored ?? true}
-              onPendingExportChange={rememberOrderExport}
             />
           )}
           {(activeInvoice || state.page === 'invoices') && (

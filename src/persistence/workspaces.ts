@@ -175,7 +175,7 @@ export interface WorkspaceSaveOptions {
   reuseSources?: boolean;
   updateView?: boolean;
   previousView?: WorkspaceView;
-  sharedMetadata?: 'transfer-posting' | 'transfer-selection';
+  sharedMetadata?: 'transfer-posting' | 'transfer-selection' | { orderExport: readonly Order[] };
 }
 
 export async function saveWorkspace(

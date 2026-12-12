@@ -1821,3 +1821,56 @@ test('rejects an order write if a new supplier assignment commits after the last
   expect(result.workspace?.data.edits).toEqual([]);
   expect(result.catalog?.assignments.find(row => row.skuCode === 'SKU1')?.primary).toBe(supplier);
 });
+
+test('publishes the new order for reconciliation without interrupting an open transfer minimum', async () => {
+  const doc = memoryDocument('export-session', true);
+  doc.state.linked = false;
+  doc.enableBatches();
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.edits = [{ branch: 'Получатель', skuCode: 'SKU1', qty: 15 }];
+  const original = derive(state).projection.orders[0]!;
+  state.exportedOrders = [original];
+  state.exportedOrderIds = [original.id];
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const buyer = new OrdersDocument(doc.api);
+  const peer = new OrdersDocument(doc.api);
+  await Promise.all([buyer.loadSession(), peer.loadSession()]);
+  const address = { kind: 'order', branch: 'Получатель', skuCode: 'SKU1' } as const;
+  await (await buyer.beginQuantity(address, () => {})).save(27);
+  const minimum = await peer.beginQuantity({ kind: 'transfer-minimum' }, () => {});
+  const current = (await buyer.load()).workspace!;
+  const order = derive(stateFromWorkspace(current)).projection.orders[0]!;
+  expect(order.lines[0]?.orderQty).toBe(27);
+  const next = { ...current, revision: 2, data: { ...current.data, exportedOrders: [order], exportedOrderIds: [order.id] } };
+  await buyer.save(next, 1, [], undefined, { orderExport: [order] });
+  const readOrder = async () => {
+    const saved = (await peer.load()).workspace!;
+    expect(saved.data.exportedOrderIds).toEqual([order.id]);
+    expect(selectArchivedInvoiceOrders(stateFromWorkspace(saved), peer.catalog)[0]?.lines[0]?.orderQty).toBe(27);
+  };
+  await readOrder();
+  await minimum.save(7891);
+  await readOrder();
+  expect((await buyer.load()).workspace?.data.rebalance.config.transferAmountFilter?.threshold).toBe(7891);
+});
+
+test('rejects a target lease acquired between export preparation and publication', async () => {
+  const doc = memoryDocument('export-race', true);
+  doc.state.linked = false;
+  doc.enableBatches();
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: createSupplierCatalog(state), catalogSource: null }));
+  const buyer = new OrdersDocument(doc.api);
+  const peer = new OrdersDocument(doc.api);
+  const current = (await buyer.loadSession()).workspace!;
+  await peer.loadSession();
+  const order = derive(state).projection.orders[0]!;
+  await buyer.checkOrderExport([order], (await buyer.load()).document.revision);
+  const edit = await peer.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  const next = { ...current, revision: 2, data: { ...current.data, exportedOrders: [order], exportedOrderIds: [order.id] } };
+  await expect(buyer.save(next, 1, [], undefined, { orderExport: [order] })).rejects.toThrow(/редактирует/);
+  expect((await peer.load()).workspace?.data.exportedOrders ?? []).toHaveLength(0);
+  await edit.cancel();
+});

@@ -691,22 +691,30 @@ test('the open refusal details follow the current history', async ({page}) => {
   await expect(page.locator('.invoice-history').getByRole('row').filter({hasText:'Архивный поставщик'})).toHaveCount(1);
 });
 
-test('a downloaded CSV can be recorded after leaving and returning to Orders', async ({page}) => {
-  const backend = await boot(page,initial(),{failExportMarker:true});
+async function rejectExport(page: Page) {
+  const downloads: string[] = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
   await page.locator('.order-cell').first().click();
   const dialog = page.getByRole('dialog',{name:'Состав заказа'});
-  const downloaded = page.waitForEvent('download');
   await dialog.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
-  expect((await downloaded).suggestedFilename()).toMatch(/\.csv$/);
-  await expect(dialog.getByText(/Версия выгрузки не записалась в сеанс/)).toBeVisible();
+  await expect(dialog.getByText(/Скачивание отменено/)).toBeVisible();
+  expect(downloads).toEqual([]);
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button',{name:'Повторить запись отметки',exact:true})).toBeVisible();
+  return downloads;
+}
+
+test('retries a rejected export from Orders without delivering an unconfirmed file', async ({page}) => {
+  const backend = await boot(page,initial(),{failExportMarker:true});
+  const downloads = await rejectExport(page);
   await nav(page).getByRole('button',{name:'Перемещения',exact:true}).click();
   await orders(page);
-  await page.getByRole('button',{name:'Повторить запись отметки',exact:true}).click({timeout:1800});
-  await expect(page.getByText('Версия выгрузки сохранена.',{exact:true})).toBeVisible();
-  const persisted = await readPayload<{workspace:ReturnType<typeof workspaceFromState>}>({read:backend.read},'work');
-  expect(persisted.value?.workspace.data.exportedOrders).toHaveLength(1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('.order-cell').first().click();
+  const file = page.waitForEvent('download');
+  await page.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
+  expect((await file).suggestedFilename()).toMatch(/\.csv$/);
+  expect(downloads).toHaveLength(1);
+  expect((await currentWork(backend)).value?.workspace.data.exportedOrders).toHaveLength(1);
 });
 
 const goTo = (page: Page, name: string) => nav(page).getByRole('button', {name, exact:true}).click();
@@ -839,24 +847,16 @@ test('selecting the same set leaves manual corrections alone',async ({page})=>{
   await expect(qty).toHaveValue('37');
 });
 
-test('Order export recovery respects a downgrade to view',async ({page})=>{
+test('a rejected export cannot be retried after a downgrade to view',async ({page})=>{
   const b = await boot(page,initial(),{failExportMarker:true});
-  await page.locator('.order-cell').first().click();
-  const order = page.getByRole('dialog',{name:'Состав заказа'});
-  const file = page.waitForEvent('download');
-  await order.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
-  await file;
-  await expect(order.getByText(/Версия выгрузки не записалась в сеанс/)).toBeVisible();
-  await page.keyboard.press('Escape');
+  const downloads = await rejectExport(page);
   b.changeRoleToView();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByRole('combobox',{name:'Порог считать',exact:true})).toBeDisabled();
   await page.locator('.order-cell').first().click();
   await expect(page.getByRole('dialog',{name:'Состав заказа'}).getByText('Заказ доступен только для просмотра.',{exact:true})).toBeVisible();
-  await page.keyboard.press('Escape');
-  const retry = page.getByRole('button',{name:'Повторить запись отметки',exact:true});
-  await expect(retry).toBeDisabled();
-  await expect(page.getByText(/право редактирования/i)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Скачать CSV заказа',exact:true})).toBeDisabled();
+  expect(downloads).toEqual([]);
   expect((await currentWork(b)).value?.workspace.data.exportedOrders ?? []).toHaveLength(0);
 });
 
@@ -907,17 +907,10 @@ test('AppBox receives an unsaved draft while invoice files only exist locally', 
   await expect(root).toHaveAttribute('data-invoice-draft', 'false');
 });
 
-test('retrying a downloaded CSV preserves the different export a colleague has already recorded', async ({ page }) => {
+test('a failed download cannot overwrite a later export by a colleague', async ({ page }) => {
   const state = initial();
   const backend = await boot(page, state, { failExportMarker: true });
-  await page.locator('.order-cell').first().click();
-  const dialog = page.getByRole('dialog', { name: 'Состав заказа' });
-  const downloaded = page.waitForEvent('download');
-  await dialog.getByRole('button', { name: 'Скачать CSV заказа', exact: true }).click();
-  await downloaded;
-  await expect(dialog.getByText(/Версия выгрузки не записалась в сеанс/)).toBeVisible();
-  await page.keyboard.press('Escape');
-
+  const downloads = await rejectExport(page);
   const pendingTransfers = post(state);
   const peer = { ...pendingTransfers, ...prepareOrderRecalculation(pendingTransfers).patch, workspaceRevision: 3 };
   const newer = derive(peer).projection.orders[0]!;
@@ -929,8 +922,11 @@ test('retrying a downloaded CSV preserves the different export a colleague has a
   });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.locator('.order-cell').first()).toContainText('Выгружен');
-  await page.getByRole('button', { name: 'Повторить запись отметки', exact: true }).click();
-  await expect(page.getByText('Снимки заказов с более новой выгрузкой сохранены без изменений.', { exact: true })).toBeVisible();
+  await page.locator('.order-cell').first().click();
+  const file = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Скачать CSV ещё раз' }).click();
+  expect(await readFile(await (await file).path(), 'utf8')).toContain(';35;');
+  expect(downloads).toHaveLength(1);
   expect((await currentWork(backend)).value?.workspace.data.exportedOrders?.[0]?.lines[0]?.orderQty).toBe(35);
 });
 
@@ -1074,33 +1070,30 @@ test('retains history filters when going back to the reconciliation', async ({pa
   await expect(date).toHaveValue('01.12.2026');
 });
 
-test('restores a downloaded order snapshot after reload and lets the user finish recording it', async ({page}) => {
+test('re-downloads the confirmed CSV after reload even when live quantities changed', async ({page}) => {
   await observeHostDraft(page);
   const state = initial();
-  const backend = await boot(page,state,{failExportMarker:true});
+  const backend = await boot(page,state);
   await page.locator('.order-cell').first().click();
-  const dialog = page.getByRole('dialog',{name:'Состав заказа'});
   const downloaded = page.waitForEvent('download');
-  await dialog.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
-  const file = await downloaded;
-  expect(await readFile((await file.path())!,'utf8')).toMatch(/;50;|,50,|;50\r?\n/);
-  await expect(dialog.getByText(/Версия выгрузки не записалась в сеанс/)).toBeVisible();
+  await page.getByRole('button',{name:'Скачать CSV заказа',exact:true}).click();
+  const csv = await readFile(await (await downloaded).path(),'utf8');
+  expect(csv).toContain(';50;');
   await expect(page.locator('html')).toHaveAttribute('data-invoice-draft','false');
   await expect(page.locator('html')).toHaveAttribute('data-pending-operation','false');
   const transfers = post(state);
-  const recalculated = { ...transfers, ...prepareOrderRecalculation(transfers).patch, workspaceRevision: 3 };
+  const confirmed = (await currentWork(backend)).value!.workspace.data.exportedOrders!;
+  const recalculated = { ...transfers, ...prepareOrderRecalculation(transfers).patch, workspaceRevision: 3,
+    exportedOrders: confirmed };
   expect(derive(recalculated).projection.orders[0]?.lines[0]?.orderQty).toBe(35);
   await backend.publish(recalculated);
   await page.reload();
   await goTo(page,'Заказы');
-  const retry = page.getByRole('button',{name:'Повторить запись отметки',exact:true});
-  await expect(retry).toBeEnabled({timeout:1700});
-  await retry.click();
-  await expect(page.getByText('Версия выгрузки сохранена.',{exact:true})).toBeVisible();
-  expect((await currentWork(backend)).value?.workspace.data.exportedOrders?.[0]?.lines[0]?.orderQty).toBe(50);
-  await page.reload();
-  await goTo(page,'Заказы');
-  await expect(retry).toHaveCount(0);
+  await page.locator('.order-cell').first().click();
+  const again = page.waitForEvent('download');
+  await page.getByRole('button',{name:'Скачать CSV последней выгрузки',exact:true}).click();
+  expect(await readFile(await (await again).path(),'utf8')).toBe(csv);
+  expect((await currentWork(backend)).value?.workspace.data.exportedOrders).toEqual(confirmed);
 });
 
 test('displays that an uploaded invoice is a local draft in the masthead', async ({page}) => {

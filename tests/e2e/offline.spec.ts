@@ -4045,13 +4045,17 @@ test('E2E-34 preserves the exact downloaded version and diagnoses an invoice pay
       return put.apply(this, args);
     };
   });
+  const downloads: string[] = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
+  await order.getByRole('button', { name: 'Скачать CSV заказа' }).click();
+  await expect(order.getByText(/Скачивание отменено/)).toBeVisible();
+  expect(downloads).toEqual([]);
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     order.getByRole('button', { name: 'Скачать CSV заказа' }).click(),
   ]);
   expect(await download.failure()).toBeNull();
-  await expect(order.getByText('Скачивание запущено. Версия выгрузки не записалась в сеанс.')).toBeVisible();
-  await order.getByRole('button', { name: 'Повторить запись отметки' }).click();
+  expect(downloads).toHaveLength(1);
   await expect(order.getByText('Выгружен', { exact: true })).toBeVisible();
 
   const qty = order.getByRole('spinbutton', { name: 'Количество 001', exact: true });
