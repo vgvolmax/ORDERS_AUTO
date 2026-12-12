@@ -1,3 +1,4 @@
+import type { WorkspaceSaveOptions } from '../persistence/workspaces';
 import type { Order } from '../domain/types';
 import { confirmedSave, prepareWrite, reference, type BatchInput, type BeforePublish, type Dependency } from './batch';
 import {
@@ -608,16 +609,26 @@ export class OrdersDocument {
   }
 
   async checkOrderExport(orders: readonly Order[], revision: number) {
-    if (!this.api.changes) return;
+    if (!this.api.changes) return [];
     const event = await this.api.changes(revision);
     if (event.resync || event.revision !== revision) throw new WorkspaceConflictError();
-    if (!event.busyFields.length) return;
+    if (!event.busyFields.length) return [];
     const keys = new Set([quantityKey({ kind: 'order-minimum' })]);
     for (const { branch, lines } of orders) {
       for (const { skuCode } of lines) keys.add(quantityKey({ kind: 'order', branch, skuCode }));
     }
-    if (event.busyFields.some(field => field.collection === 'work' && keys.has(this.cellKeys.get(field.recordId) ?? '')))
-      throw new WorkspaceConflictError('Коллега редактирует заказ. Дождитесь окончания правки и повторите выгрузку.');
+    const independent: Dependency[] = [];
+    for (const field of event.busyFields) {
+      if (field.collection !== 'work' || !isAddressedRecord(field.recordId)) continue;
+      const row = this.lastWorkRead?.records.find(item => item.id === field.recordId);
+      if (!row) throw new WorkspaceConflictError();
+      if (keys.has(this.cellKeys.get(row.id) ?? ''))
+        throw new WorkspaceConflictError('Коллега редактирует заказ. Дождитесь окончания правки и повторите выгрузку.');
+      // The header prevents new editors. An existing editor may still commit
+      // before our batch, so include its revision without requiring a free cell.
+      independent.push(reference('work', row));
+    }
+    return independent;
   }
 
   quantityBusy = (address: QuantityAddress): boolean => {
@@ -804,7 +815,6 @@ export class OrdersDocument {
         throw new Error('Сеанс доступен только для просмотра.');
       if (headerLost || !latest.workspace || latest.document.id !== opened.document.id)
         throw new WorkspaceConflictError();
-      const phase = latest.value?.cellPhase ?? legacyCellPhase;
       const { value, stock } = this.quantityValue(latest.workspace, address);
       const cellEdit = edit;
       return {
@@ -821,16 +831,21 @@ export class OrdersDocument {
           try {
             const current = await this.load(reconcileReviews);
             if (!current.workspace || current.document.id !== latest.document.id ||
-              (current.value?.cellPhase ?? legacyCellPhase) !== phase)
+              current.workspace.snapshotId !== latest.workspace?.snapshotId)
               throw Object.assign(new Error('Сеанс обновился. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
             const checks: Dependency[] = [reference('work', current.records.find(item => item.id === payloadHeaderId)!)];
             if (reconcileReviews) checks.push(...await this.checkCatalog());
+            // An independent export can fold the cells while this lease stays
+            // open. Encode against the current header, checked by the same batch.
+            const phase = current.value?.cellPhase ?? legacyCellPhase;
             const base = current.value && joinWorkspace(current.value).data;
             const quantity = this.quantityValue(current.workspace, address, base ?? current.workspace.data);
+            if (quantity.value !== value)
+              throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
             if (address.kind === 'transfer' && reserved && quantity.stock) {
               // The previous editor may have committed against the donor just
               // after the line lease expired and was granted to this editor.
-              if (quantity.value !== value || quantityKey(stock!) !== quantityKey(quantity.stock))
+              if (quantityKey(stock!) !== quantityKey(quantity.stock))
                 throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
               const encoded = quantity.encode(qty);
               await this.saveCells(this.api, [
@@ -866,7 +881,7 @@ export class OrdersDocument {
   }
 
   async save(
-    workspace: StoredWorkspace, expected: number, files: WorkspaceFile[], catalog?: SupplierCatalog, metadata?: 'transfer-posting' | 'transfer-selection',
+    workspace: StoredWorkspace, expected: number, files: WorkspaceFile[], catalog?: SupplierCatalog, metadata?: WorkspaceSaveOptions['sharedMetadata'],
   ) {
     const snapshot = await this.load(false);
     if (workspace.workspaceId !== snapshot.document.id ||
@@ -876,7 +891,7 @@ export class OrdersDocument {
     if (snapshot.workspace && activeTransferPosting(snapshot.workspace.data.rebalance)?.kind === 'invoiceHistory')
       assertTransferPostingAvailable(snapshot.workspace.data.rebalance);
     const previous = snapshot.value;
-    if (metadata && previous?.workspace?.schemaVersion === 1) {
+    if (typeof metadata === 'string' && previous?.workspace?.schemaVersion === 1) {
       // The selected rows and posting lease are independent of addressed
       // quantities. Keep the saved snapshot and the cell generation intact.
       const saved = previous.workspace;
@@ -923,7 +938,12 @@ export class OrdersDocument {
         catalog: this.workspaceCatalog || this.ownedCatalog ? null : catalog ?? snapshot.value?.catalog ?? null,
         catalogSource: this.source?.id ?? null,
       } satisfies WorkspacePayload, this.api, async () => {
-        await this.checkQuantityBoundary(snapshot);
+        if (typeof metadata === 'object') {
+          const latest = await this.load(false);
+          if (!latest.workspace || latest.workspace.appBoxQuantityRevision !== snapshot.workspace?.appBoxQuantityRevision)
+            throw new WorkspaceConflictError();
+          checks.push(...await this.checkOrderExport(metadata.orderExport, latest.document.revision));
+        } else await this.checkQuantityBoundary(snapshot);
         return { checks };
       });
       await reclaim(this.api, 'work', foldedQuantityRecords(snapshot.records));

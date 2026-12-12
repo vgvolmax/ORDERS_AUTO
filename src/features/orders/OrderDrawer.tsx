@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { moneySum } from '../../domain/money';
 import { Dialog, ModalNotice, useModalLayer } from '../../components/Dialog';
-import type { OrderLine, ValidationIssue } from '../../domain/types';
+import type { Order, OrderLine, ValidationIssue } from '../../domain/types';
 import type { WorkflowOrder } from '../../app/selectors';
 import { useCloseQuantityEditor } from '../../components/useCloseQuantityEditor';
 import { QuantityInput } from '../../components/QuantityInput';
@@ -30,9 +30,8 @@ export function OrderDrawer({
   reconcileDisabled = saving,
   quantityRestriction,
   exportError = '',
-  exportRecovery,
+  onRepeatExport,
   lastExport,
-  exportDisabled = false,
   onReviewAndNext,
   dataIssues,
   threshold,
@@ -45,9 +44,8 @@ export function OrderDrawer({
   saving?: boolean | undefined;
   quantityRestriction?: string | undefined;
   exportError?: string;
-  exportRecovery?: ReactNode;
-  lastExport?: Pick<WorkflowOrder, 'totalAmount' | 'exportedAt'> | undefined;
-  exportDisabled?: boolean;
+  onRepeatExport?: (order: Order) => void;
+  lastExport?: Order | undefined;
   onReviewAndNext?: (() => Promise<void>) | undefined;
   dataIssues?: ValidationIssue[] | undefined;
   renderMovement?: ((line: OrderLine) => ReactNode) | undefined;
@@ -207,11 +205,12 @@ export function OrderDrawer({
         {lastExport && !exported && <p className="muted">
           Последняя выгрузка: {lastExport.totalAmount === null ? 'сумма неизвестна' : money(lastExport.totalAmount)}
           {lastExport.exportedAt && ` · ${new Date(lastExport.exportedAt).toLocaleString('ru-RU')}`}
+          {lastExport.exportedAt && onRepeatExport && <Button className="link" disabled={saving}
+            onClick={() => onRepeatExport(lastExport)}>Скачать CSV последней выгрузки</Button>}
         </p>}
         <ModalNotice />
         {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
         {exportError && <Alert tone="danger">{exportError}</Alert>}
-        {exportRecovery}
 
         <VirtualTable
           rows={order.lines}
@@ -256,14 +255,14 @@ export function OrderDrawer({
           {canOverrideThreshold && (
             <Button
               className="secondary danger-action"
-              disabled={saving || exportDisabled}
+              disabled={saving}
               onClick={() => setOverrideOpen(true)}
             >
               Выгрузить несмотря на порог
             </Button>
           )}
           {!canOverrideThreshold && (
-            <Button className="secondary" disabled={!canNormalExport || saving || exportDisabled} onClick={() => onExport(false)}>
+            <Button className="secondary" disabled={!canNormalExport || saving} onClick={() => exported && lastExport?.exportedAt && onRepeatExport ? onRepeatExport(lastExport) : onExport(false)}>
               {order.status === 'EXPORTED' ? 'Скачать CSV ещё раз' : 'Скачать CSV заказа'}
             </Button>
           )}

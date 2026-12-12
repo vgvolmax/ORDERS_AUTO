@@ -36,8 +36,7 @@ import {
 import { supplierWorkbookFilename } from '../../export/orderFilenames';
 import { buildSupplierWorkbook } from '../../export/supplierWorkbook';
 import { money } from '../../format/numbers';
-import type { OrderExportRecord } from '../../persistence/orderExportRecovery';
-import { readActiveWorkspaceRevision } from '../../persistence/workspaces';
+import { loadActiveWorkspace, readActiveWorkspaceRevision } from '../../persistence/workspaces';
 import { OrderDrawer } from './OrderDrawer';
 import { OrderRecalculationButton } from './OrderRecalculationButton';
 import { checkOrderLines, checkOrderReview } from './orderCollaboration';
@@ -49,13 +48,7 @@ type Exclusion = { orderIds: string[]; skuCode: string; excluded: boolean };
 const staleExportMessage =
   'Рабочий сеанс изменился. Обновите страницу и повторите выгрузку.';
 
-const newerExportNotice = 'Снимки заказов с более новой выгрузкой сохранены без изменений.';
-
 class StaleOrderExportError extends Error {}
-
-function exportSnapshot(order: Order | undefined): string | undefined {
-  return order && JSON.stringify([order.exportedAt, orderToCsv(order)]);
-}
 
 const workflowDate = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'short',
@@ -83,16 +76,8 @@ function renderOrderMovement(line: OrderLine) {
 
 export function OrdersPage({
   onReconcile,
-  pendingExport: pendingFromApp,
-  restoringExport = false,
-  exportRecoveryStored = true,
-  onPendingExportChange,
 }: {
   onReconcile?: (orderIds: string[]) => void;
-  pendingExport?: OrderExportRecord | null;
-  restoringExport?: boolean;
-  exportRecoveryStored?: boolean;
-  onPendingExportChange?: (record: OrderExportRecord | null) => Promise<void>;
 } = {}) {
   const { state, set, commit, saving: writing, shared } = useStore();
   const saving = writing || Boolean(shared?.actionBlocked);
@@ -120,10 +105,6 @@ export function OrdersPage({
   const [selectedSupplier, setSelectedSupplier] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const [exportError, setExportError] = useState('');
-  const [localPendingExport, setLocalPendingExport] = useState<OrderExportRecord | null>(null);
-  const pendingExport = pendingFromApp === undefined ? localPendingExport : pendingFromApp;
-  const setPendingExport = onPendingExportChange ?? setLocalPendingExport;
-  const exportRecoveryInProgress = restoringExport || Boolean(pendingExport);
   const [orderError, setOrderError] = useState('');
   const [exclusion, setExclusion] = useState<Exclusion | null>(null);
   const [reviewOnly, setReviewOnly] = usePreference('orders:reviewOnly', false);
@@ -203,16 +184,6 @@ export function OrdersPage({
   const exclusionRemovedAmounts = exclusionTargets.flatMap((order) =>
     order.lines.filter((line) => line.skuCode === exclusion?.skuCode && line.orderQty > 0).map(({ amount }) => amount),
   );
-  const exportRecovery = pendingExport && (
-    <Alert tone="warning">
-      Скачивание запущено. Версия выгрузки не записалась в сеанс.{' '}
-      <Button className="secondary" disabled={Boolean(busy || writing || readOnly)} onClick={() => void retryExportRecord()}>
-        Повторить запись отметки
-      </Button>
-      {readOnly && <small> Для записи нужно право редактирования.</small>}
-      {!exportRecoveryStored && <small> Повторите запись перед закрытием или обновлением вкладки.</small>}
-    </Alert>
-  );
   const canOpenReconciliation = (order: WorkflowOrder) =>
     savedExports.has(order.id) || (!staleOrders && canReconcileOrder(order, exportedIds.has(order.id)));
   const eligibleSupplierOrderIds = onReconcile
@@ -243,91 +214,77 @@ export function OrdersPage({
     set({ toast: detail });
   }
 
-  const markExported = async ({ orders: exported, allowBelowThreshold, time, previousExports }: OrderExportRecord) => {
-    let skipped = 0;
-    const payloads = new Map(exported.map((o) => [o.id, orderToCsv(o)]));
-    const patch = (current: typeof state) => {
-      if (
-        current.workspaceId !== state.workspaceId ||
-        current.snapshotId !== state.snapshotId
-      )
-        throw new StaleOrderExportError('Активный сеанс сменился. Отметка о выгрузке не записана.');
-      const snapshots = new Map((current.exportedOrders ?? []).map((order) => [order.id, order]));
-      const recorded = new Set<string>();
-      skipped = 0;
-      for (const order of exported) {
-        const previous = snapshots.get(order.id);
-        if (exportSnapshot(previous) !== previousExports.get(order.id)) {
-          // A delayed retry must preserve an export saved by another operator after this download began.
-          if (previous && orderToCsv(previous) === payloads.get(order.id)) recorded.add(order.id);
-          else skipped++;
-          continue;
-        }
-        snapshots.set(order.id, { ...order, exportedAt: time, lines: order.lines.filter((line) => line.orderQty > 0) });
-        recorded.add(order.id);
-      }
-      if (!recorded.size) return {};
-      const ids = ordersNeedRecalculation(current.rebalance) ? [] : derive(current)
-        .projection.orders.filter(
-          (o) =>
-            recorded.has(o.id) &&
-            !hasHardBlocker(o) &&
-            (!o.belowThreshold || allowBelowThreshold) &&
-            payloads.get(o.id) === orderToCsv(o),
-        )
-        .map((o) => o.id);
-      return {
-        exportedOrderIds: [...new Set([...current.exportedOrderIds, ...ids])],
-        exportedOrders: [...snapshots.values()],
-      };
-    };
-    if (commit) await commit(patch);
-    else set(patch);
-    return skipped;
-  };
+  async function verifySavedOrders(target: readonly Order[]) {
+    const active = await loadActiveWorkspace();
+    if (active?.workspaceId !== state.workspaceId || active.snapshotId !== state.snapshotId)
+      throw new StaleOrderExportError(staleExportMessage);
+    const saved = new Map(active.data.exportedOrders?.map(order => [order.id, order]));
+    if (target.some(order => {
+      const latest = saved.get(order.id);
+      return !latest || latest.exportedAt !== order.exportedAt || orderToCsv(latest) !== orderToCsv(order);
+    })) throw new StaleOrderExportError('Версия выгрузки изменилась. Откройте актуальный заказ.');
+  }
 
-  async function recordDownload(orders: WorkflowOrder[], success: string, allowBelowThreshold = false) {
-    const record = {
-      orders: orders.map(({ reviewed, manualEditCount, ...order }) => order),
-      allowBelowThreshold,
-      time: new Date().toISOString(),
-      previousExports: new Map(orders.map(({ id }) => [id, exportSnapshot(savedExports.get(id))])),
+  async function confirmExport(target: WorkflowOrder[]) {
+    await verifyExportRevision(target);
+    const exportedAt = new Date().toISOString();
+    const confirmed = target.map(({ reviewed, manualEditCount, ...order }) => ({
+      ...order, exportedAt, lines: order.lines.filter(line => line.orderQty > 0),
+    }));
+    const patch = (current: typeof state) => {
+      if (current.workspaceId !== state.workspaceId || current.snapshotId !== state.snapshotId ||
+          current.workspaceRevision !== state.workspaceRevision || current.appBoxQuantityRevision !== state.appBoxQuantityRevision ||
+          current.catalog?.revision !== state.catalog?.revision || ordersNeedRecalculation(current.rebalance))
+        throw new StaleOrderExportError(staleExportMessage);
+      const snapshots = new Map(current.exportedOrders?.map(order => [order.id, order]));
+      const ids = new Set(current.exportedOrderIds);
+      const live = new Map(derive(current).projection.orders.map(order => [order.id, order]));
+      for (const order of confirmed) {
+        snapshots.set(order.id, order);
+        const actual = live.get(order.id);
+        if (actual && orderToCsv(actual) === orderToCsv(order)) ids.add(order.id);
+        else ids.delete(order.id);
+      }
+      return { exportedOrderIds: [...ids], exportedOrders: [...snapshots.values()] };
     };
     try {
-      const skipped = await markExported(record);
-      set({ toast: skipped ? `${success} ${newerExportNotice}` : success });
-    } catch {
-      await setPendingExport(record);
-      set({ toast: 'Скачивание запущено. Не удалось записать версию выгрузки.' });
+      if (commit) await commit(patch);
+      else set(patch);
+      // A replayed receipt can arrive after a colleague published another version.
+      if (shared) await verifySavedOrders(confirmed);
+    } catch (error) {
+      if (error instanceof StaleOrderExportError) throw error;
+      throw new StaleOrderExportError('Скачивание отменено. ' + (error instanceof WorkspaceConflictError
+        ? error.message : 'Не удалось подтвердить версию заказа. Проверьте данные и повторите выгрузку.'));
     }
   }
 
-  async function retryExportRecord() {
-    if (!pendingExport || busy || writing || readOnly) return;
-    setBusy('Запись отметки…');
+  async function repeatCsv(order: Order) {
+    if (busy || saving) return;
+    setExportError('');
+    setBusy('Проверка выгрузки…');
     try {
-      const skipped = await markExported(pendingExport);
-      await setPendingExport(null);
-      set({ toast: skipped ? newerExportNotice : 'Версия выгрузки сохранена.' });
-    } catch {
-      set({ toast: 'Версия выгрузки ещё не записана. Повторите попытку.' });
+      if (commit) await verifySavedOrders([order]);
+      downloadCsv(order);
+    } catch (error) {
+      reportExportError(error, 'Не удалось скачать сохранённую версию заказа.');
     } finally {
       setBusy('');
     }
   }
 
   async function zip(mode: ExportMode, inFilter = false) {
-    if (exportRecoveryInProgress || busy || orderActionsDisabled) return;
+    if (busy || orderActionsDisabled) return;
     const candidates = mode === 'REVIEWED' ? reviewedExportable : exportable;
     const target = inFilter ? candidates.filter((order) => visibleOrderIds.has(order.id)) : candidates;
     if (target.length === 0) return;
     setExportError('');
     setBusy(`Формирование ${target.length} CSV…`);
     try {
-      await downloadReadyOrdersZip(target, () => verifyExportRevision(target));
-      await recordDownload(target, mode === 'REVIEWED'
+      await downloadReadyOrdersZip(target, () => confirmExport(target));
+      set({ toast: mode === 'REVIEWED'
         ? `Скачивание ZIP проверенных заказов запущено: ${target.length} CSV.`
-        : `Скачивание ZIP запущено: ${target.length} CSV.`);
+        : `Скачивание ZIP запущено: ${target.length} CSV.` });
     } catch (error) {
       if (!(error instanceof StaleOrderExportError))
         console.error('Failed to export orders ZIP', error);
@@ -341,7 +298,7 @@ export function OrdersPage({
   }
 
   async function excel(supplier: string, mode: ExportMode) {
-    if (exportRecoveryInProgress || busy || orderActionsDisabled) return;
+    if (busy || orderActionsDisabled) return;
     const supplierOrders = orders.filter(
       (order) =>
         order.supplier === supplier &&
@@ -358,14 +315,14 @@ export function OrdersPage({
         mode,
         state.minMax?.skus.map(({ code }) => code),
       );
-      await verifyExportRevision(supplierOrders);
+      await confirmExport(supplierOrders);
       save(
         new Blob([buffer], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         }),
         supplierWorkbookFilename(supplier),
       );
-      await recordDownload(supplierOrders, `Скачивание Excel для ${supplier} запущено. Заказов: ${supplierOrders.length}.`);
+      set({ toast: `Скачивание Excel для ${supplier} запущено. Заказов: ${supplierOrders.length}.` });
     } catch (error) {
       if (!(error instanceof StaleOrderExportError))
         console.error(`Failed to export supplier workbook for ${supplier}`, error);
@@ -503,7 +460,7 @@ export function OrdersPage({
     order: WorkflowOrder,
     allowBelowThreshold: boolean,
   ) {
-    if (exportRecoveryInProgress || busy || orderActionsDisabled) return;
+    if (busy || orderActionsDisabled) return;
     setExportError('');
     const hardBlockers = order.blockers.filter(
       (blocker) => blocker !== 'Ниже минимальной суммы',
@@ -516,9 +473,9 @@ export function OrdersPage({
 
     setBusy('Формирование CSV…');
     try {
-      await verifyExportRevision([order]);
+      await confirmExport([order]);
       downloadCsv(order);
-      await recordDownload([order], `Скачивание CSV заказа ${order.branch} → ${order.supplier} запущено.`, allowBelowThreshold);
+      set({ toast: `Скачивание CSV заказа ${order.branch} → ${order.supplier} запущено.` });
     } catch (error) {
       if (!(error instanceof StaleOrderExportError))
         console.error(`Failed to export CSV for order ${order.id}`, error);
@@ -544,7 +501,7 @@ export function OrdersPage({
         </div>
         <div className="export-actions">
           <Button
-            disabled={exportable.length === 0 || Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)}
+            disabled={exportable.length === 0 || Boolean(busy || orderActionsDisabled)}
             onClick={() => zip('ALL')}
           >
             {busy || `ZIP по всей сети (${exportable.length})`}
@@ -552,7 +509,7 @@ export function OrdersPage({
           <Button
             className="secondary"
             disabled={
-              reviewedExportable.length === 0 || Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)
+              reviewedExportable.length === 0 || Boolean(busy || orderActionsDisabled)
             }
             onClick={() => zip('REVIEWED')}
           >
@@ -577,7 +534,6 @@ export function OrdersPage({
             onApplied={() => transferStatus.current?.focus({ preventScroll: true })} />
         )}
       </section>
-      {exportRecovery}
       {orderError && !selected && !selectedSupplier && <Alert tone="danger">{orderError}</Alert>}
       <PurchasingDataAlert issues={derived.projection.dataIssues} />
       {derived.projection.unassigned.length > 0 && (
@@ -624,7 +580,7 @@ export function OrdersPage({
             Изменившиеся заказы ({affected.length}) · снять фильтр
           </Button>}
           {(supplierQuery || reviewOnly || affected.length > 0) && <Button className="secondary"
-            disabled={Boolean(busy || orderActionsDisabled || exportRecoveryInProgress) || !exportable.some(({ id }) => visibleOrderIds.has(id))}
+            disabled={Boolean(busy || orderActionsDisabled) || !exportable.some(({ id }) => visibleOrderIds.has(id))}
             onClick={() => void zip('ALL', true)}>ZIP по фильтру</Button>}
           <span>
             В матрице: <strong>{visibleOrders.length}</strong> заказов
@@ -846,7 +802,7 @@ export function OrdersPage({
                           className="secondary"
                           disabled={
                             supplierExportable.length === 0 ||
-                            Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)
+                            Boolean(busy || orderActionsDisabled)
                           }
                           onClick={() => excel(supplier, 'ALL')}
                         >
@@ -856,7 +812,7 @@ export function OrdersPage({
                           className="secondary"
                           disabled={
                             supplierReviewedExportable.length === 0 ||
-                            Boolean(busy || orderActionsDisabled || exportRecoveryInProgress)
+                            Boolean(busy || orderActionsDisabled)
                           }
                           onClick={() => excel(supplier, 'REVIEWED')}
                         >
@@ -893,7 +849,6 @@ export function OrdersPage({
           dataIssues={derived.projection.dataIssues}
           exported={exportedIds.has(selected.id)}
           exportError={exportError || orderError}
-          exportRecovery={exportRecovery}
           lastExport={savedExports.get(selected.id)}
           threshold={thresholdAmount == null ? undefined : {
             scope: state.settings.thresholdMode === 'SUPPLIER_TOTAL' ? 'По поставщику в целом' : 'По заказу подразделения',
@@ -901,7 +856,7 @@ export function OrdersPage({
             amount: thresholdAmount,
           }}
           reviewQueue={reviewOnly}
-          exportDisabled={exportRecoveryInProgress}
+          onRepeatExport={order => void repeatCsv(order)}
           saving={Boolean(busy || orderActionsDisabled)}
           quantityRestriction={quantityRestriction}
           renderMovement={renderOrderMovement}

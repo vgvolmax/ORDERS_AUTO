@@ -7,6 +7,7 @@ import { workspaceFromState } from '../../src/app/workspaceSession';
 import { sharedCatalogFromLocal } from '../../src/domain/sharedSupplierCatalog';
 import { payloadHeaderId, seedPayload, type WorkingDocumentBridge } from '../../src/appbox/documentValue';
 import { rebalanceAppState } from '../fixtures/rebalanceAppState';
+import { buildWorkbook } from '../fixtures/workbookBuilders';
 
 // Run with the isolated AppBox browser-test server listening at this URL.
 const origin = process.env.BOOST_APPBOX_TEST_ORIGIN;
@@ -62,7 +63,7 @@ async function pauseWorkUpdate(page: Page, matches: (recordId: string) => boolea
 }
 
 test('real AppBox isolates cell saves and conditions and releases hidden transfer fields', async ({ browser, page }) => {
-  test.setTimeout(120000);
+  test.setTimeout(180000);
   await login(page, 'owner', 'browser owner password');
   await expect(page.getByRole('region', { name: 'Рабочий стол', exact: true })).toBeVisible();
   const archive = await readFile('dist/ORDERS_AUTO.appbox.zip');
@@ -144,11 +145,60 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     const neighbor = b.getByLabel('Количество SKU2 Получатель', { exact: true });
     await expect(aQty).toHaveValue('15');
     await expect(bQty).toHaveValue('15');
+    await test.step('15 → 27 while a colleague edits a transfer threshold, then reconcile and download for 1C', async () => {
+      const csv = async () => {
+        const file = page.waitForEvent('download', { timeout: 8000 });
+        await a.getByRole('button', { name: 'Скачать CSV заказа', exact: true }).click();
+        return readFile(await (await file).path(), 'utf8');
+      };
+      expect(await csv()).toContain(';15;шт;100;1500');
+      await aQty.click();
+      await expect(aQty).toBeEditable();
+      await aQty.fill('27');
+      await aQty.press('Enter');
+      await expect(bQty).toHaveValue('27');
+      await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await b.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+      await b.getByRole('tab', { name: 'Условия', exact: true }).click();
+      const threshold = b.getByLabel('Порог суммы SKU', { exact: true });
+      await threshold.click();
+      await expect(threshold).toBeEditable();
+      await threshold.fill('7891');
+      expect(await csv()).toContain(';27;шт;100;2700');
+      await expect(threshold).toHaveValue('7891');
+      await threshold.press('Enter');
+      await expect(threshold).not.toBeEditable();
+      await expect(threshold).toHaveAttribute('aria-busy', 'false');
+      await expect(threshold).toHaveValue('7891');
+      await openOrders(b);
+      await b.locator('.order-cell').first().click();
+      await b.getByRole('button', { name: 'Сверить счёт', exact: true }).click();
+      await expect(b.getByText('Состав из выгрузки', { exact: true })).toBeVisible();
+      await expect(b.getByRole('cell', { name: '4 700,00 ₽', exact: true })).toBeVisible();
+      await b.getByLabel('Файл счёта поставщика').setInputFiles({
+        name: 'supplier.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: Buffer.from(buildWorkbook([
+          ['Код 1С', 'Артикул', 'Наименование', 'Кол-во', 'Ед.', 'Цена', 'Сумма'],
+          ['SKU1', 'A1', 'Товар для перемещения', 27, 'шт', 100, 2700],
+          ['SKU2', 'A2', 'Соседняя строка', 20, 'шт', 100, 2000],
+        ])),
+      });
+      await b.getByRole('button', { name: 'Сравнить', exact: true }).click();
+      await b.getByLabel('Режим корректировки').selectOption('order');
+      const file = colleague.waitForEvent('download', { timeout: 8000 });
+      await b.getByRole('button', { name: 'CSV для 1С', exact: true }).click();
+      const lines = await readFile(await (await file).path(), 'utf8');
+      expect(lines).toContain('A1;Товар для перемещения;27;шт;100;2700');
+      expect(lines).toContain('A2;Соседняя строка;20;шт;100;2000');
+      await openOrders(b);
+      await b.getByRole('button', { name: /^Все заказы / }).first().click();
+      await expect(bQty).toHaveValue('27');
+    });
     await aQty.click();
     await expect(aQty).toBeEditable();
     await aQty.fill('12');
     await expect(bQty).toHaveClass(/appbox-quantity-busy/);
-    await expect(bQty).toHaveValue('15');
+    await expect(bQty).toHaveValue('27');
     await expect(bQty).not.toBeEditable();
     await expect(b.getByRole('tooltip')).toHaveCount(0);
     await bQty.hover();
