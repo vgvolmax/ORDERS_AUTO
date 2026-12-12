@@ -715,3 +715,23 @@ it.each(['CSV', 'ZIP', 'Excel'])('does not release %s before the export is confi
     mocks.downloadReadyOrdersZip.mockReset();
   }
 });
+
+it.each(['Отмена', 'Закрыть окно', 'Escape'])('lets the operator exit a disconnected bulk confirmation with %s', exit => {
+  const state = twoSkuState();
+  const set = vi.fn();
+  const view = (offline: boolean) => <StoreContext.Provider value={{ state, set, shared: {
+    team: 'Тест', editable: true, catalogReadOnly: false, catalogRevision: null,
+    sourceConnected: false, sourceUnavailable: false, setDraft: () => {}, changeCatalog: async () => {},
+    actionBlocked: offline ? 'Не удалось проверить актуальность сеанса AppBox.' : '',
+  } }}><OrdersPage /></StoreContext.Provider>;
+  const rendered = render(view(false));
+  fireEvent.click(screen.getByRole('button', { name: /все заказы ип баранов/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Исключить SKU1 во всех подразделениях' }));
+  const confirmation = screen.getByRole('dialog', { name: 'Исключить SKU1 из заказов?' });
+  rendered.rerender(view(true));
+  expect(within(confirmation).getByRole('button', { name: 'Исключить' })).toBeDisabled();
+  if (exit === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+  else fireEvent.click(within(confirmation).getByRole('button', { name: exit }));
+  expect(confirmation).not.toBeInTheDocument();
+  expect(set).not.toHaveBeenCalled();
+});

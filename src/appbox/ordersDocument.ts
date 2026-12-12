@@ -726,8 +726,10 @@ export class OrdersDocument {
       const order = derive(state).projection.orders.find(candidate => candidate.branch === address.branch &&
         candidate.lines.some(line => line.skuCode === address.skuCode));
       const line = order?.lines.find(candidate => candidate.skuCode === address.skuCode);
+      if (address.orderId !== undefined && order?.id !== address.orderId)
+        throw Object.assign(new Error('Поставщик изменился или товар выбыл из заказа. Правка отменена.'), { code: 'RECORD_CHANGED' });
       if (!line || !order || line.excluded) throw new Error('Количество этой строки больше недоступно для редактирования.');
-      return { value: line.orderQty, encode: (qty: number) => ({
+      return { value: line.orderQty, orderId: order.id, encode: (qty: number) => ({
         qty: qty === line.calculatedQty ? null : qty, orderId: order.id,
         reviewMask: reviewMask(applyOrderQtyChange({ ...state, order, skuCode: line.skuCode, qty })),
       }) };
@@ -804,7 +806,10 @@ export class OrdersDocument {
     let edit: FieldLease | undefined;
     try {
       publication = await this.acquireWorkHeader(row, () => { headerLost = true; });
-      edit = await beginQuantityEdit(this.api, address, onLost, opened.records);
+      // AppBox still locks the physical branch/SKU cell shared by all catalog versions.
+      const cell = address.kind === 'order'
+        ? { kind: 'order' as const, branch: address.branch, skuCode: address.skuCode } : address;
+      edit = await beginQuantityEdit(this.api, cell, onLost, opened.records);
       // The row lease now protects this edit from snapshot publication. Let
       // colleagues acquire other rows while we read the current value.
       if (headerLost) throw new WorkspaceConflictError();
@@ -815,7 +820,8 @@ export class OrdersDocument {
         throw new Error('Сеанс доступен только для просмотра.');
       if (headerLost || !latest.workspace || latest.document.id !== opened.document.id)
         throw new WorkspaceConflictError();
-      const { value, stock } = this.quantityValue(latest.workspace, address);
+      const { value, stock, orderId } = this.quantityValue(latest.workspace, address);
+      const target = address.kind === 'order' && orderId !== undefined ? { ...address, orderId } : address;
       const cellEdit = edit;
       return {
         value,
@@ -839,7 +845,7 @@ export class OrdersDocument {
             // open. Encode against the current header, checked by the same batch.
             const phase = current.value?.cellPhase ?? legacyCellPhase;
             const base = current.value && joinWorkspace(current.value).data;
-            const quantity = this.quantityValue(current.workspace, address, base ?? current.workspace.data);
+            const quantity = this.quantityValue(current.workspace, target, base ?? current.workspace.data);
             if (quantity.value !== value)
               throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
             if (address.kind === 'transfer' && reserved && quantity.stock) {
@@ -849,12 +855,12 @@ export class OrdersDocument {
                 throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
               const encoded = quantity.encode(qty);
               await this.saveCells(this.api, [
-                { edit: cellEdit, value: quantityPayload(address, phase, encoded) },
+                { edit: cellEdit, value: quantityPayload(cell, phase, encoded) },
                 { edit: reserved, value: stockPayload(reserved.record, phase, address.sourceLineId, encoded) },
               ], checks);
               stockSaved = true;
             } else {
-              await this.saveCells(this.api, [{ edit: cellEdit, value: quantityPayload(address, phase, quantity.encode(qty)) }], checks);
+              await this.saveCells(this.api, [{ edit: cellEdit, value: quantityPayload(cell, phase, quantity.encode(qty)) }], checks);
             }
             return qty;
           } finally {

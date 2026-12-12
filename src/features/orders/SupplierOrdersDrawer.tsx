@@ -70,6 +70,7 @@ export function SupplierOrdersDrawer({
   saving = false,
   reconcileDisabled = saving,
   quantityRestriction,
+  actionNotice,
   feedback,
   dataIssues,
 }: {
@@ -78,6 +79,7 @@ export function SupplierOrdersDrawer({
   dataIssues?: ValidationIssue[] | undefined;
   saving?: boolean | undefined;
   quantityRestriction?: string | undefined;
+  actionNotice?: string | undefined;
   widthPreferences?: Record<string, number> | undefined;
   onWidthsChange?: ((value: Record<string, number>) => void) | undefined;
   renderMovement?: ((line: OrderLine) => ReactNode) | undefined;
@@ -115,7 +117,7 @@ export function SupplierOrdersDrawer({
     return () => observer.disconnect();
   }, []);
   const closeEditor = useCloseQuantityEditor(() => orders.flatMap(order =>
-    order.lines.map(({ branch, skuCode }) => ({ kind: 'order', branch, skuCode }))), onClose);
+    order.lines.map(({ branch, skuCode }) => ({ kind: 'order', orderId: order.id, branch, skuCode }))), onClose);
   useModalLayer(modalRef, closeEditor.close);
   const [blockerOrderId, setBlockerOrderId] = useState<string | null>(null);
   const blockerOrder = orders.find(order => order.id === blockerOrderId);
@@ -290,6 +292,7 @@ export function SupplierOrdersDrawer({
 
         <ModalNotice />
         {quantityRestriction && <Alert>{quantityRestriction}</Alert>}
+        {!quantityRestriction && actionNotice && <small className="muted" role="status">{actionNotice}</small>}
         {feedback && <Alert tone="danger">{feedback}</Alert>}
         <div className="supplier-review-actions">
           {onReconcile && (
@@ -513,7 +516,7 @@ export function SupplierOrdersDrawer({
                                   : 'matrix-qty-input'
                               }
                               aria-label={`Количество ${row.skuCode} ${branch}`}
-                              quantityAddress={{ kind: 'order', skuCode: row.skuCode, branch }}
+                              quantityAddress={{ kind: 'order', orderId: cell.order.id, skuCode: row.skuCode, branch }}
                               value={cell.line.orderQty}
                               disabled={cell.line.excluded || Boolean(quantityRestriction)}
                               onCommit={(qty) =>
