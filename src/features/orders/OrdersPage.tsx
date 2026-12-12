@@ -216,12 +216,13 @@ export function OrdersPage({
 
   async function verifySavedOrders(target: readonly Order[]) {
     const active = await loadActiveWorkspace();
-    const saved = new Map(active?.data.exportedOrders?.map(order => [order.id, order]));
-    if (active?.workspaceId !== state.workspaceId || active.snapshotId !== state.snapshotId ||
-        target.some(order => {
-          const latest = saved.get(order.id);
-          return !latest || latest.exportedAt !== order.exportedAt || orderToCsv(latest) !== orderToCsv(order);
-        })) throw new StaleOrderExportError('Версия выгрузки изменилась. Откройте актуальный заказ.');
+    if (active?.workspaceId !== state.workspaceId || active.snapshotId !== state.snapshotId)
+      throw new StaleOrderExportError(staleExportMessage);
+    const saved = new Map(active.data.exportedOrders?.map(order => [order.id, order]));
+    if (target.some(order => {
+      const latest = saved.get(order.id);
+      return !latest || latest.exportedAt !== order.exportedAt || orderToCsv(latest) !== orderToCsv(order);
+    })) throw new StaleOrderExportError('Версия выгрузки изменилась. Откройте актуальный заказ.');
   }
 
   async function confirmExport(target: WorkflowOrder[]) {
