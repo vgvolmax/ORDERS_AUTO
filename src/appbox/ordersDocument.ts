@@ -26,7 +26,7 @@ import {
   activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation,
 } from '../domain/transferPosting';
 import { createInitialState } from '../app/initialState';
-import { applyQuantityCells, beginQuantityEdit, encodeReviewMask, foldedQuantityRecords, legacyCellPhase, quantityKey, quantityPayload, stockPayload, transferConditionPayload, type QuantityAddress, type QuantityEdit, type TransferStockAddress } from './editableCells';
+import { applyQuantityCells, beginQuantityEdit, encodeReviewMask, foldedQuantityRecords, legacyCellPhase, quantityKey, quantityPayload, readQuantityCell, stockPayload, transferConditionPayload, type QuantityAddress, type QuantityEdit, type TransferStockAddress } from './editableCells';
 import {
   assignmentPayload, assignmentPublication, beginAssignmentEdit, catalogPayloadRevision, catalogWithAssignments,
   hasBusyAssignment, legacyAssignmentPhase,
@@ -609,20 +609,28 @@ export class OrdersDocument {
   }
 
   async checkOrderExport(orders: readonly Order[], revision: number) {
-    if (!this.api.changes) return [];
-    const event = await this.api.changes(revision);
-    if (event.resync || event.revision !== revision) throw new WorkspaceConflictError();
-    if (!event.busyFields.length) return [];
     const keys = new Set([quantityKey({ kind: 'order-minimum' })]);
     for (const { branch, lines } of orders) {
       for (const { skuCode } of lines) keys.add(quantityKey({ kind: 'order', branch, skuCode }));
     }
+    return this.checkOpenCells(revision, keys);
+  }
+
+  private async checkOpenCells(revision: number, exportKeys: Set<string> | 'transfer-calculation') {
+    if (!this.api.changes) return [];
+    const event = await this.api.changes(revision);
+    if (event.resync || event.revision !== revision || this.lastWorkRead?.document.revision !== revision)
+      throw new WorkspaceConflictError();
     const independent: Dependency[] = [];
     for (const field of event.busyFields) {
       if (field.collection !== 'work' || !isAddressedRecord(field.recordId)) continue;
       const row = this.lastWorkRead?.records.find(item => item.id === field.recordId);
       if (!row) throw new WorkspaceConflictError();
-      if (keys.has(this.cellKeys.get(row.id) ?? ''))
+      if (exportKeys === 'transfer-calculation') {
+        const { kind } = readQuantityCell(row).address;
+        if (kind !== 'order' && kind !== 'order-minimum')
+          throw new WorkspaceConflictError('Коллега редактирует перемещения. Повторите расчёт после завершения правки.');
+      } else if (exportKeys.has(this.cellKeys.get(row.id) ?? ''))
         throw new WorkspaceConflictError('Коллега редактирует заказ. Дождитесь окончания правки и повторите выгрузку.');
       // The header prevents new editors. An existing editor may still commit
       // before our batch, so include its revision without requiring a free cell.
@@ -948,7 +956,10 @@ export class OrdersDocument {
           const latest = await this.load(false);
           if (!latest.workspace || latest.workspace.appBoxQuantityRevision !== snapshot.workspace?.appBoxQuantityRevision)
             throw new WorkspaceConflictError();
-          checks.push(...await this.checkOrderExport(metadata.orderExport, latest.document.revision));
+          const independent = 'orderExport' in metadata
+            ? await this.checkOrderExport(metadata.orderExport, latest.document.revision)
+            : await this.checkOpenCells(latest.document.revision, 'transfer-calculation');
+          checks.push(...independent);
         } else await this.checkQuantityBoundary(snapshot);
         return { checks };
       });

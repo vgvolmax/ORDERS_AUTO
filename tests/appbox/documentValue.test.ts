@@ -13,7 +13,7 @@ import { rebalanceAppState } from '../fixtures/rebalanceAppState';
 import { createProposal, prepareAcceptedChange } from '../../src/app/rebalanceActions';
 import { derive } from '../../src/app/selectors';
 import { selectArchivedInvoiceOrders } from '../../src/app/invoiceOrders';
-import { stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
+import { createWorkspaceSession, stateFromWorkspace, workspaceFromState } from '../../src/app/workspaceSession';
 import { createAutosaveLifecycle } from '../../src/appbox/autosaveLifecycle';
 import { historyOrderKey, type InvoiceHistoryRecord } from '../../src/domain/invoiceHistory';
 import {
@@ -1901,4 +1901,61 @@ test('rejects a stale order edit even after the new catalog has already been act
   const next = await buyer.beginQuantity({ ...address, orderId: 'Получатель\0' + supplier }, () => {});
   expect(next.value).not.toBe(23);
   await next.cancel();
+});
+
+async function transferCalculationFixture() {
+  const doc = memoryDocument('transfer-calculation', true);
+  doc.state.linked = false;
+  doc.enableBatches();
+  const state = rebalanceAppState();
+  state.workspaceRevision = 1;
+  state.edits = [{ branch: 'Получатель', skuCode: 'SKU1', qty: 15 }];
+  state.catalog = createSupplierCatalog(state);
+  doc.seed(await seedPayload('work', { workspace: workspaceFromState(state), files: [], catalog: state.catalog, catalogSource: null }));
+  const buyer = new OrdersDocument(doc.api);
+  const planner = new OrdersDocument(doc.api);
+  await Promise.all([buyer.loadSession(), planner.loadSession()]);
+  const initial = stateFromWorkspace((await planner.load()).workspace!);
+  initial.catalog = planner.catalog;
+  const session = createWorkspaceSession({ initial, publish() {},
+    save: (work, revision, files, options) => planner.save(work, revision, files ?? [], undefined, options?.sharedMetadata) });
+  const calculate = () => session.commit(current => ({ rebalance: {
+    ...current.rebalance, proposal: createProposal(current), selectedLineIds: [], rejectedLineIds: [], tab: 'results',
+  } }));
+  return { doc, buyer, planner, calculate };
+}
+
+test('a transfer calculation preserves an open order, including its later save', async () => {
+  const { buyer, planner, calculate } = await transferCalculationFixture();
+  const edit = await buyer.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  expect(edit.value).toBe(15);
+  await calculate();
+  const proposal = (await buyer.load()).workspace!.data.rebalance.proposal!;
+  expect(proposal.transfers.length).toBeGreaterThan(0);
+  await edit.save(23);
+  const result = (await planner.load()).workspace!.data;
+  expect(result.edits[0]?.qty).toBe(23);
+  expect(result.rebalance.proposal?.runId).toBe(proposal.runId);
+});
+
+test('a transfer calculation cannot publish over a busy transfer minimum', async () => {
+  const { buyer, planner, calculate } = await transferCalculationFixture();
+  const edit = await buyer.beginQuantity({ kind: 'transfer-minimum' }, () => {});
+  await expect(calculate()).rejects.toThrow(/перемещен/);
+  expect((await planner.load()).workspace!.data.rebalance.proposal).toBeNull();
+  await edit.cancel();
+});
+
+test('an order saved just before the calculation batch cannot be overwritten by its snapshot', async () => {
+  const { buyer, planner, doc, calculate } = await transferCalculationFixture();
+  const edit = await buyer.beginQuantity({ kind: 'order', branch: 'Получатель', skuCode: 'SKU1' }, () => {});
+  doc.state.fail = async (item, phase) => {
+    if (phase !== 'before' || item.recordId !== payloadHeaderId || item.kind !== 'update') return;
+    doc.state.fail = undefined;
+    await edit.save(23);
+  };
+  await expect(calculate()).rejects.toThrow();
+  const result = (await planner.load()).workspace!.data;
+  expect(result.edits[0]?.qty).toBe(23);
+  expect(result.rebalance.proposal).toBeNull();
 });
