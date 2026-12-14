@@ -104,3 +104,19 @@ it('shows a peer change when continuing a paused setting without replacing typed
   editor.cancel(minimum);
   expect(editor.hasDirty()).toBe(false);
 });
+
+it('resumes filtered transfer text under a fresh lease when nobody changed the quantity', async () => {
+  const transfer = { kind: 'transfer', runId: 'run', sourceLineId: 'line' } as const;
+  const save = vi.fn(async (qty: number) => qty);
+  const begin = vi.fn(async () => ({ value: 15, cancel: async () => {}, save }));
+  const editor = createQuantityEditor(begin, vi.fn());
+  await editor.open(transfer, 15);
+  editor.change(transfer, '14');
+  editor.detach(transfer);
+  await editor.open(transfer, 15);
+  expect(begin).toHaveBeenCalledTimes(2);
+  expect(editor.get(transfer)).toMatchObject({ text: '14', phase: 'editing' });
+  expect(save).not.toHaveBeenCalled();
+  await editor.save(transfer);
+  expect(save).toHaveBeenCalledWith(14);
+});

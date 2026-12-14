@@ -17,6 +17,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
 }) {
   const feedbackId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const restoreRef = useRef<HTMLButtonElement>(null);
   const label = props['aria-label'];
   const range = inputType === 'range';
   const [pointer, setPointer] = useState<{ left: number; top: number }>();
@@ -47,7 +48,11 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
     if (phase === 'error') editor.cancel(address);
     setJustBlocked(false);
     void editor.open(address, value).then(outcome => {
-      if (reopen && editor.get(address)?.phase === 'editing') onDraftChange?.(undefined);
+      const resumed = editor.get(address);
+      if (reopen && resumed?.phase === 'editing') {
+        onDraftChange?.(resumed.text === String(resumed.value) ? undefined : resumed.text);
+        inputRef.current?.focus({ preventScroll: true });
+      }
       if (outcome === 'busy') {
         setJustBlocked(true);
         // The SDK watch supplies subsequent state. This hint covers only the rejected request.
@@ -86,7 +91,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
       }}
       onPointerLeave={() => setPointer(undefined)}
       onBlur={event => {
-        if (event.currentTarget.contains(event.relatedTarget)) return;
+        if (event.currentTarget.contains(event.relatedTarget) || (restoreRef.current && event.relatedTarget === restoreRef.current)) return;
         if (phase === 'opening') editor.detach(address);
         else if (phase === 'editing' && draft?.text === String(draft?.value)) cancel();
       }}
@@ -141,6 +146,19 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
     {(feedback || validation) && <small className={error ? 'danger-text' : ''} id={feedbackId} role={error ? 'alert' : 'status'}>
       {validation || feedback}
     </small>}
+    {phase === 'editing' && draft?.previousText !== undefined && (
+      <button type="button" className="link" ref={restoreRef} disabled={props.disabled}
+        onBlur={event => {
+          if (!inputRef.current?.parentElement?.contains(event.relatedTarget) && editor.get(address)?.previousText !== undefined)
+            cancel();
+        }}
+        onClick={() => {
+        const text = draft.previousText!;
+        editor.change(address, text);
+        onDraftChange?.(text);
+        inputRef.current?.focus({ preventScroll: true });
+      }}>Вернуть мой ввод</button>
+    )}
     {blocked && pointer && createPortal(<span className="appbox-quantity-tooltip" style={pointer} role="tooltip">
       Редактируется
     </span>, document.body)}

@@ -96,6 +96,7 @@ export function createAutosaveLifecycle() {
       };
     },
     needsCheck: () => receipts.size > 0,
+    lastFailure: () => failure,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

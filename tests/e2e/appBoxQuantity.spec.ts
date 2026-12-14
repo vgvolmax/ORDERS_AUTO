@@ -402,6 +402,23 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
 
+    await test.step('calculate transfers while another employee has an unfinished order', async () => {
+      await neighbor.click();
+      await expect(neighbor).toBeEditable();
+      await neighbor.fill('19');
+      await a.getByRole('button', { name: 'Рассчитать перемещения', exact: true }).click();
+      await expect(a.getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' })).toBeVisible();
+      await expect(neighbor).toHaveValue('19');
+      await neighbor.press('Enter');
+      await expect(neighbor).toHaveAttribute('aria-busy', 'false');
+      await expect(neighbor).not.toBeEditable();
+      await expect(neighbor).toHaveValue('19');
+      await openOrders(a);
+      await a.locator('.order-cell').first().click();
+      await expect(aNeighbor).toHaveValue('19');
+      await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+    });
     const publishing = await pauseWorkUpdate(page, id => id === payloadHeaderId);
     try {
       const started = publishing.waitForStart();
@@ -443,6 +460,14 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await search.fill('НЕТ-ТАКОЙ-СТРОКИ');
     await expect(transfer(a)).toHaveCount(0);
     await expect(transfer(b)).not.toHaveClass(/appbox-quantity-busy/);
+    await search.fill('');
+    await transfer(a).locator('..').getByRole('button', { name: 'Открыть заново', exact: true }).click();
+    await expect(transfer(a)).toBeEditable();
+    await expect(transfer(a)).toHaveValue(String(oldQuantity - 1));
+    await expect(transfer(b)).toHaveClass(/appbox-quantity-busy/);
+    await search.fill('НЕТ-ТАКОЙ-СТРОКИ');
+    await expect(transfer(a)).toHaveCount(0);
+    await expect(transfer(b)).not.toHaveClass(/appbox-quantity-busy/);
     await transfer(b).click();
     await expect(transfer(b)).toBeEditable();
     await transfer(b).fill(String(oldQuantity - 2));
@@ -458,7 +483,30 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await reopen.click({ timeout: 5000 });
     await expect(transfer(a)).toBeEditable();
     await expect(transfer(a)).toHaveValue(String(oldQuantity - 2));
+    await a.getByRole('button', { name: 'Вернуть мой ввод', exact: true }).click();
+    await expect(transfer(a)).toHaveValue(String(oldQuantity - 1));
+    await expect(transfer(b)).toHaveValue(String(oldQuantity - 2));
     await transfer(a).press('Escape');
+    await test.step('close a transfer after a lost response and verify the same write outside the drawer', async () => {
+      writes.length = 0;
+      await page.route(endpoint, loseReplies);
+      await transfer(a).click();
+      await expect(transfer(a)).toBeEditable();
+      await transfer(a).fill(String(oldQuantity - 3));
+      await transfer(a).press('Enter');
+      const drawer = a.getByRole('dialog', { name: 'Состав перемещения' });
+      await expect(drawer.getByRole('button', { name: 'Проверить сохранение' })).toBeVisible();
+      await expect(drawer.getByText('Сохраняем изменения…')).toHaveCount(0);
+      await a.getByRole('button', { name: 'Закрыть карточку', exact: true }).click();
+      await expect(drawer).toHaveCount(0);
+      await a.getByRole('button', { name: 'Проверить сохранение' }).click();
+      await expect(a.getByText('Сохранение требует проверки')).toHaveCount(0);
+      expect(writes).toEqual([writes[0], writes[0], writes[0]]);
+      await page.unroute(endpoint, loseReplies);
+      await expect(transfer(b)).toHaveValue(String(oldQuantity - 3));
+      await a.getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' }).click();
+      await expect(transfer(a)).toHaveValue(String(oldQuantity - 3));
+    });
     await test.step('changing and removing the primary supplier releases the old draft in both drawers', async () => {
       for (const frame of [a, b]) await frame.getByRole('button', { name: 'Закрыть карточку', exact: true }).click();
       await openOrders(b);

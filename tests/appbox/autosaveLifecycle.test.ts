@@ -116,3 +116,17 @@ it('does not report a confirmed result before the platform resolves an unknown w
   expect(saves.pending()).toBe(false);
   expect(await saves.check()).toEqual({status:'confirmed'});
 });
+
+it('reports a definitive refusal to the app and host after a lost response', async () => {
+  const { saves, handlers, record } = connected();
+  saves.acknowledge();
+  const result = saves.run(() => saves.awaitReceipt(async () => { throw new Error('Запись отклонена'); }));
+  const rejected = expect(result).rejects.toThrow('Запись отклонена');
+  await expect(handlers.save()).resolves.toEqual({ status: 'failed', message: 'Запись отклонена' });
+  await rejected;
+  expect(saves.needsCheck()).toBe(false);
+  expect(saves.lastFailure()).toBe('Запись отклонена');
+  expect(record).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'error' }));
+  await saves.run(async () => saves.acknowledge());
+  expect(saves.lastFailure()).toBe('');
+});

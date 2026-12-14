@@ -66,13 +66,15 @@ export function App() {
     shared?.saves.pending ?? noQuantityDraft);
   useBeforeUnloadWarning(quantityDirty || savingShared);
   const [checkingSave, setCheckingSave] = useState(false);
-  const [checkNeeded, setCheckNeeded] = useState(false);
+  const checkNeeded = useSyncExternalStore(shared?.saves.subscribe ?? noQuantitySubscription,
+    shared?.saves.needsCheck ?? noQuantityDraft);
+  const lastFailure = useSyncExternalStore(shared?.saves.subscribe ?? noQuantitySubscription,
+    shared?.saves.lastFailure ?? (() => ''));
   useEffect(() => {
     if (!shared) return;
     const stopWatching = shared.observeSaves();
     const disconnect = connectHostAutosave(shared.saves);
-    const unsubscribe = shared.saves.subscribe(() => setCheckNeeded(shared.saves.needsCheck()));
-    return () => { unsubscribe(); disconnect?.(); stopWatching(); };
+    return () => { disconnect?.(); stopWatching(); };
   }, [shared]);
   const [sharedSession, setSharedSession] = useState<RemoteSession>();
   const [remoteChanged, setRemoteChanged] = useState(false);
@@ -453,7 +455,7 @@ export function App() {
 
   const sharedStore = shared && sharedSession ? {
     team: sharedSession.document.workspace?.name ?? null,
-    actionBlocked, checkAction,
+    actionBlocked, checkAction, checkNeeded,
     editable: sharedSession.document.role !== 'view',
     ...(sharedSession.document.workspaceSessionRole !== undefined && {
       sessionEditable: sharedSession.document.workspaceSessionRole === 'edit',
@@ -537,7 +539,7 @@ export function App() {
   const viewingInvoiceDraft = state.page === 'invoices' && hasInvoiceDraft;
   const statusTone = checkNeeded || refreshError || remoteChanged ? 'error' : pending || savingShared
     ? 'busy'
-    : state.storageError
+    : state.storageError || lastFailure
       ? 'error'
       : quantityDirty || viewingInvoiceDraft || (state.workspaceRevision < 0 && !viewingCatalog)
         ? 'idle'
@@ -589,6 +591,9 @@ export function App() {
                 Обновить данные
               </button>
             </div>
+          )}
+          {lastFailure && !checkNeeded && !state.storageError && (
+            <div className="alert danger" role="alert">Изменения не сохранены. {lastFailure}</div>
           )}
           {state.storageError && (
             <div className="alert danger" role="alert">

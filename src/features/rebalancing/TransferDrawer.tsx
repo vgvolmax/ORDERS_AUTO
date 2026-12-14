@@ -129,6 +129,7 @@ export function TransferDrawer({
   const unsavedQuantityCount = doc.lines.filter(isUnsavedQuantity).length;
   const hasUnsavedQuantities = unsavedQuantityCount > 0;
   const hiddenQuantityCount = unsavedQuantityCount - rows.filter(isUnsavedQuantity).length;
+  const checkNeeded = store?.shared?.checkNeeded;
   const savingQuantity = useSyncExternalStore(editor?.subscribe ?? noQuantitySubscription, () => Boolean(
     editor && runId && doc.lines.some(({ sourceLineId }) =>
       editor.get({ kind: 'transfer', runId, sourceLineId })?.phase === 'saving',
@@ -137,7 +138,7 @@ export function TransferDrawer({
   useBeforeUnloadWarning(hasUnsavedQuantities);
   function discardQuantities() {
     if (editor && runId) for (const line of doc.lines) {
-      editor.cancel({ kind: 'transfer', runId, sourceLineId: line.sourceLineId });
+      editor.close({ kind: 'transfer', runId, sourceLineId: line.sourceLineId });
     }
     quantityDrafts.current.clear();
     updateQuantityDrafts(n => n + 1);
@@ -145,7 +146,9 @@ export function TransferDrawer({
   }
   useAppBoxDraft(hasUnsavedQuantities, discardQuantities);
   function closeDrawer() {
-    if (hasUnsavedQuantities) setDiscardOpen(true);
+    const onlyPending = checkNeeded && editor && runId && doc.lines.every(line => !isUnsavedQuantity(line) ||
+      editor.get({ kind: 'transfer', runId, sourceLineId: line.sourceLineId })?.phase === 'saving');
+    if (hasUnsavedQuantities && !onlyPending) setDiscardOpen(true);
     else {
       discardQuantities();
       onClose();
@@ -549,8 +552,9 @@ export function TransferDrawer({
                 К отмене: {revokeIds.length} · {amount(revokeAmount)}
               </small>
             )}
-            {(saving || savingQuantity) && <small role="status">Сохраняем изменения…</small>}
-            {hasUnsavedQuantities && (
+            {!checkNeeded && (savingQuantity || (saving && !store?.shared?.actionBlocked)) &&
+              <small role="status">Сохраняем изменения…</small>}
+            {!checkNeeded && !savingQuantity && hasUnsavedQuantities && (
               <small role="status">
                 {hiddenQuantityCount > 0
                   ? `Поиском скрыты правки количества: ${hiddenQuantityCount}. Сбросьте поиск, чтобы вернуться к ним.`
@@ -628,18 +632,19 @@ export function TransferDrawer({
                   {replaced ? 'Вернуться к карточке' : 'Продолжить редактирование'}
                 </Button>
                 <Button
-                  disabled={busy || savingQuantity}
+                  disabled={busy || (savingQuantity && !checkNeeded)}
                   onClick={() => {
                     flushSync(discardQuantities);
                     onClose();
                   }}
                 >
-                  Закрыть без сохранения
+                  {checkNeeded ? 'Закрыть и сбросить неотправленный ввод' : 'Закрыть без сохранения'}
                 </Button>
               </>
             }
           >
-            <p>{savingQuantity ? 'Дождитесь сохранения количества.' : 'Несохранённые правки количества будут сброшены.'}</p>
+            <p>{checkNeeded ? 'Проверка отправленных изменений останется доступна после закрытия. Неотправленный ввод будет сброшен.'
+              : savingQuantity ? 'Дождитесь сохранения количества.' : 'Несохранённые правки количества будут сброшены.'}</p>
           </Dialog>
         )}
         {product && (

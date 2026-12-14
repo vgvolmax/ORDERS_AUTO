@@ -7,6 +7,7 @@ export type QuantityDraft = {
   text: string;
   value: number;
   error?: string;
+  previousText?: string;
 };
 
 function draftKey(address: QuantityAddress) {
@@ -20,7 +21,7 @@ function isSetting(address: QuantityAddress) {
 
 type Entry = {
   address: QuantityAddress;
-  removed?: boolean;
+  discardAfterSave?: boolean;
   draft: QuantityDraft;
   edit?: QuantityEdit;
   detached?: boolean;
@@ -83,12 +84,12 @@ export function createQuantityEditor(
       const removed: string[] = [];
       for (const entry of drafts.values()) {
         const { address } = entry;
-        if (address.kind !== 'order' || entry.removed) continue;
+        if (address.kind !== 'order' || entry.discardAfterSave) continue;
         const order = orders.find(item => item.id === address.orderId && item.branch === address.branch);
         if (order?.lines.some(line => line.skuCode === address.skuCode && !line.excluded)) continue;
         if (entry.draft.phase === 'saving') {
           // A submitted command still needs its receipt. Never describe it as cancelled.
-          entry.removed = true;
+          entry.discardAfterSave = true;
           continue;
         }
         if (isDirty(entry)) removed.push(address.skuCode);
@@ -127,9 +128,17 @@ export function createQuantityEditor(
         }
         entry.edit = edit;
         delete entry.interrupted;
-        const resume = previous && isSetting(address) && previous.text !== String(previous.value);
-        entry.draft = { phase: 'editing', text: resume ? previous.text : String(edit.value), value: edit.value,
-          ...(resume && previous.value !== edit.value && { error: `Коллега изменил значение на ${edit.value}. Проверьте ввод перед сохранением.` }) };
+        const modified = previous && previous.text !== String(previous.value);
+        const changed = previous && previous.value !== edit.value;
+        const resume = modified && (isSetting(address) || (address.kind === 'transfer' && !changed));
+        entry.draft = { phase: 'editing', text: resume ? previous.text : String(edit.value), value: edit.value };
+        if (modified && changed) {
+          if (resume) entry.draft.error = `Коллега изменил значение на ${edit.value}. Проверьте ввод перед сохранением.`;
+          else if (address.kind === 'transfer') {
+            entry.draft.previousText = previous.text;
+            entry.draft.error = `Коллега сохранил ${edit.value}. Ваш ввод: ${previous.text}.`;
+          }
+        }
         if (previous && !isDirty(entry)) setDraft(key);
       } catch (error) {
         if (drafts.get(key) !== entry || entry.draft.phase === 'lost') return;
@@ -178,10 +187,16 @@ export function createQuantityEditor(
           delete entry.edit;
         }
         entry.draft = { ...entry.draft, phase: lost ? 'lost' : 'editing', error: errorMessage(entry.lostWhileSaving ?? error) };
-        if (entry.removed) cancel(address);
+        if (entry.discardAfterSave) cancel(address);
         else if (entry.detached && !lost) detach(address);
       }
       publish();
+    },
+    close(address: QuantityAddress) {
+      // Closing a drawer never cancels a submitted command or drops its receipt.
+      const entry = drafts.get(draftKey(address));
+      if (entry?.draft.phase === 'saving') entry.discardAfterSave = true;
+      else cancel(address);
     },
     cancel,
     detach,
