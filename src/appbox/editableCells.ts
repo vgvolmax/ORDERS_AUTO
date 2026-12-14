@@ -5,7 +5,7 @@ import { canonicalLegacyBranch, legacyMinMaxBranchNames } from '../domain/legacy
 import { beginAddressedEdit, isAddressedRecord, type WorkingDocumentStore, type WorkingRecord } from './documentValue';
 
 export type QuantityAddress =
-  | { kind: 'order'; branch: string; skuCode: string }
+  | { kind: 'order'; branch: string; skuCode: string; orderId?: string }
   | { kind: 'transfer'; runId: string; sourceLineId: string }
   | { kind: 'order-minimum' }
   | { kind: 'transfer-minimum' }

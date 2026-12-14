@@ -165,7 +165,7 @@ export function ProductSupplierDialog({
           onClose={closeConfirmation}
           actions={
             <>
-              <Button className="secondary" disabled={saving || readOnly} onClick={closeConfirmation}>Отмена</Button>
+              <Button className="secondary" disabled={saving} onClick={closeConfirmation}>Отмена</Button>
               <Button disabled={saving || readOnly} onClick={() => void changePrimary(null)}>Снять</Button>
             </>
           }

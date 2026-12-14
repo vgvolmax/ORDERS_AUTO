@@ -9,10 +9,9 @@ export function useCloseQuantityEditor(addresses: () => QuantityAddress[], onClo
   const [confirm, setConfirm] = useState(false);
   function close(discard = false) {
     const cells = editor ? addresses() : [];
-    if (cells.some(cell => editor?.get(cell)?.phase === 'saving')) return;
     if (!discard && cells.some(cell => {
       const draft = editor?.get(cell);
-      return draft && draft.text !== String(draft.value);
+      return draft && draft.phase !== 'saving' && draft.text !== String(draft.value);
     })) {
       setConfirm(true);
       return;
