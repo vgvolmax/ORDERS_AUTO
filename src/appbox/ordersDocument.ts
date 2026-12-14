@@ -26,7 +26,7 @@ import {
   activeTransferPosting, assertTransferPostingAvailable, ordersNeedRecalculation,
 } from '../domain/transferPosting';
 import { createInitialState } from '../app/initialState';
-import { applyQuantityCells, beginQuantityEdit, encodeReviewMask, foldedQuantityRecords, legacyCellPhase, quantityKey, quantityPayload, stockPayload, transferConditionPayload, type QuantityAddress, type QuantityEdit, type TransferStockAddress } from './editableCells';
+import { applyQuantityCells, beginQuantityEdit, encodeReviewMask, foldedQuantityRecords, legacyCellPhase, quantityKey, quantityPayload, readQuantityCell, stockPayload, transferConditionPayload, type QuantityAddress, type QuantityEdit, type TransferStockAddress } from './editableCells';
 import {
   assignmentPayload, assignmentPublication, beginAssignmentEdit, catalogPayloadRevision, catalogWithAssignments,
   hasBusyAssignment, legacyAssignmentPhase,
@@ -609,20 +609,28 @@ export class OrdersDocument {
   }
 
   async checkOrderExport(orders: readonly Order[], revision: number) {
-    if (!this.api.changes) return [];
-    const event = await this.api.changes(revision);
-    if (event.resync || event.revision !== revision) throw new WorkspaceConflictError();
-    if (!event.busyFields.length) return [];
     const keys = new Set([quantityKey({ kind: 'order-minimum' })]);
     for (const { branch, lines } of orders) {
       for (const { skuCode } of lines) keys.add(quantityKey({ kind: 'order', branch, skuCode }));
     }
+    return this.checkOpenCells(revision, keys);
+  }
+
+  private async checkOpenCells(revision: number, exportKeys: Set<string> | 'transfer-calculation') {
+    if (!this.api.changes) return [];
+    const event = await this.api.changes(revision);
+    if (event.resync || event.revision !== revision || this.lastWorkRead?.document.revision !== revision)
+      throw new WorkspaceConflictError();
     const independent: Dependency[] = [];
     for (const field of event.busyFields) {
       if (field.collection !== 'work' || !isAddressedRecord(field.recordId)) continue;
       const row = this.lastWorkRead?.records.find(item => item.id === field.recordId);
       if (!row) throw new WorkspaceConflictError();
-      if (keys.has(this.cellKeys.get(row.id) ?? ''))
+      if (exportKeys === 'transfer-calculation') {
+        const { kind } = readQuantityCell(row).address;
+        if (kind !== 'order' && kind !== 'order-minimum')
+          throw new WorkspaceConflictError('Коллега редактирует перемещения. Повторите расчёт после завершения правки.');
+      } else if (exportKeys.has(this.cellKeys.get(row.id) ?? ''))
         throw new WorkspaceConflictError('Коллега редактирует заказ. Дождитесь окончания правки и повторите выгрузку.');
       // The header prevents new editors. An existing editor may still commit
       // before our batch, so include its revision without requiring a free cell.
@@ -726,8 +734,10 @@ export class OrdersDocument {
       const order = derive(state).projection.orders.find(candidate => candidate.branch === address.branch &&
         candidate.lines.some(line => line.skuCode === address.skuCode));
       const line = order?.lines.find(candidate => candidate.skuCode === address.skuCode);
+      if (address.orderId !== undefined && order?.id !== address.orderId)
+        throw Object.assign(new Error('Поставщик изменился или товар выбыл из заказа. Правка отменена.'), { code: 'RECORD_CHANGED' });
       if (!line || !order || line.excluded) throw new Error('Количество этой строки больше недоступно для редактирования.');
-      return { value: line.orderQty, encode: (qty: number) => ({
+      return { value: line.orderQty, orderId: order.id, encode: (qty: number) => ({
         qty: qty === line.calculatedQty ? null : qty, orderId: order.id,
         reviewMask: reviewMask(applyOrderQtyChange({ ...state, order, skuCode: line.skuCode, qty })),
       }) };
@@ -804,7 +814,10 @@ export class OrdersDocument {
     let edit: FieldLease | undefined;
     try {
       publication = await this.acquireWorkHeader(row, () => { headerLost = true; });
-      edit = await beginQuantityEdit(this.api, address, onLost, opened.records);
+      // AppBox still locks the physical branch/SKU cell shared by all catalog versions.
+      const cell = address.kind === 'order'
+        ? { kind: 'order' as const, branch: address.branch, skuCode: address.skuCode } : address;
+      edit = await beginQuantityEdit(this.api, cell, onLost, opened.records);
       // The row lease now protects this edit from snapshot publication. Let
       // colleagues acquire other rows while we read the current value.
       if (headerLost) throw new WorkspaceConflictError();
@@ -815,7 +828,8 @@ export class OrdersDocument {
         throw new Error('Сеанс доступен только для просмотра.');
       if (headerLost || !latest.workspace || latest.document.id !== opened.document.id)
         throw new WorkspaceConflictError();
-      const { value, stock } = this.quantityValue(latest.workspace, address);
+      const { value, stock, orderId } = this.quantityValue(latest.workspace, address);
+      const target = address.kind === 'order' && orderId !== undefined ? { ...address, orderId } : address;
       const cellEdit = edit;
       return {
         value,
@@ -839,7 +853,7 @@ export class OrdersDocument {
             // open. Encode against the current header, checked by the same batch.
             const phase = current.value?.cellPhase ?? legacyCellPhase;
             const base = current.value && joinWorkspace(current.value).data;
-            const quantity = this.quantityValue(current.workspace, address, base ?? current.workspace.data);
+            const quantity = this.quantityValue(current.workspace, target, base ?? current.workspace.data);
             if (quantity.value !== value)
               throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
             if (address.kind === 'transfer' && reserved && quantity.stock) {
@@ -849,12 +863,12 @@ export class OrdersDocument {
                 throw Object.assign(new Error('Количество изменилось. Откройте поле снова.'), { code: 'RECORD_CHANGED' });
               const encoded = quantity.encode(qty);
               await this.saveCells(this.api, [
-                { edit: cellEdit, value: quantityPayload(address, phase, encoded) },
+                { edit: cellEdit, value: quantityPayload(cell, phase, encoded) },
                 { edit: reserved, value: stockPayload(reserved.record, phase, address.sourceLineId, encoded) },
               ], checks);
               stockSaved = true;
             } else {
-              await this.saveCells(this.api, [{ edit: cellEdit, value: quantityPayload(address, phase, quantity.encode(qty)) }], checks);
+              await this.saveCells(this.api, [{ edit: cellEdit, value: quantityPayload(cell, phase, quantity.encode(qty)) }], checks);
             }
             return qty;
           } finally {
@@ -942,7 +956,10 @@ export class OrdersDocument {
           const latest = await this.load(false);
           if (!latest.workspace || latest.workspace.appBoxQuantityRevision !== snapshot.workspace?.appBoxQuantityRevision)
             throw new WorkspaceConflictError();
-          checks.push(...await this.checkOrderExport(metadata.orderExport, latest.document.revision));
+          const independent = 'orderExport' in metadata
+            ? await this.checkOrderExport(metadata.orderExport, latest.document.revision)
+            : await this.checkOpenCells(latest.document.revision, 'transfer-calculation');
+          checks.push(...independent);
         } else await this.checkQuantityBoundary(snapshot);
         return { checks };
       });

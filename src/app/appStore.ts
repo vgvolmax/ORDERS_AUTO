@@ -43,6 +43,7 @@ export interface Store {
   shared?: {
     team: string | null;
     actionBlocked?: string;
+    checkNeeded?: boolean;
     checkAction?: () => void;
     editable: boolean;
     sessionEditable?: boolean;

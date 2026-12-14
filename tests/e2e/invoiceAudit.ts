@@ -1603,3 +1603,28 @@ test('shows archive opening progress, prevents duplicate requests and allows ret
   await expect(page.getByRole('dialog',{name:'Заказы · Архивный поставщик'})).toHaveCount(0);
   await expect(page.getByText(/Не удалось открыть сессию/)).toHaveCount(0);
 });
+
+test('loss of connection leaves every exit from bulk exclusion usable', async ({ page }) => {
+  const state = initial();
+  state.minMax!.branchStocks[0]!.stock = 5;
+  state.rebalance.proposal = null;
+  const backend = await boot(page, state, { watchWork: true });
+  await page.getByRole('button', { name: /^Все заказы / }).first().click();
+  const open = page.getByRole('button', { name: 'Исключить SKU1 во всех подразделениях' });
+  const confirmation = page.getByRole('dialog', { name: 'Исключить SKU1 из заказов?' });
+  for (const exit of ['Отмена', 'Закрыть окно', 'Escape']) {
+    await open.click();
+    const confirm = confirmation.getByRole('button', { name: 'Исключить', exact: true });
+    await expect(confirm).toBeEnabled();
+    backend.failWorkRead();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(confirm).toBeDisabled();
+    await expect(confirmation).toContainText('Не удалось проверить актуальность сеанса');
+    if (exit === 'Escape') await page.keyboard.press('Escape');
+    else await confirmation.getByRole('button', { name: exit, exact: true }).click();
+    await expect(confirmation).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(open).toBeEnabled();
+  }
+  expect(backend.commandLog).toEqual([]);
+});

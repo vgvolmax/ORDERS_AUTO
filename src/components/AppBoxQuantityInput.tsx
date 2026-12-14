@@ -17,6 +17,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
 }) {
   const feedbackId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const restoreRef = useRef<HTMLButtonElement>(null);
   const label = props['aria-label'];
   const range = inputType === 'range';
   const [pointer, setPointer] = useState<{ left: number; top: number }>();
@@ -31,12 +32,14 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
   const blocked = !draft && (busy || justBlocked);
   const phase = draft?.phase;
   useEffect(() => {
-    if (range && phase === 'editing') inputRef.current?.focus({ preventScroll: true });
-  }, [range, phase]);
+    if ((range || setting) && phase === 'editing') inputRef.current?.focus({ preventScroll: true });
+  }, [range, setting, phase]);
   const validation = phase === 'editing' && draft ? validate?.(draft.text) ||
     (draft.text === '' || !Number.isFinite(Number(draft.text)) || Number(draft.text) < 0
       ? 'Введите неотрицательное количество.' : '') : '';
-  const feedback = phase === 'opening' ? 'Открываем поле…' : draft?.error;
+  const pausedSetting = phase === 'lost' && (setting || receiverTarget);
+  const feedback = phase === 'opening' ? 'Открываем поле…' : pausedSetting
+    ? `${draft?.error} Сейчас действует ${value}.` : draft?.error;
   const error = Boolean(draft?.error || validation);
   const active = phase === 'editing' || phase === 'saving' || phase === 'lost';
   const displayed = active ? draft!.text : value;
@@ -45,7 +48,11 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
     if (phase === 'error') editor.cancel(address);
     setJustBlocked(false);
     void editor.open(address, value).then(outcome => {
-      if (reopen && editor.get(address)?.phase === 'editing') onDraftChange?.(undefined);
+      const resumed = editor.get(address);
+      if (reopen && resumed?.phase === 'editing') {
+        onDraftChange?.(resumed.text === String(resumed.value) ? undefined : resumed.text);
+        inputRef.current?.focus({ preventScroll: true });
+      }
       if (outcome === 'busy') {
         setJustBlocked(true);
         // The SDK watch supplies subsequent state. This hint covers only the rejected request.
@@ -68,7 +75,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
       className={[
         'appbox-quantity', range && 'appbox-quantity-range', phase === 'lost' && 'appbox-quantity-lost',
       ].filter(Boolean).join(' ')}
-      data-inline-escape={draft ? '' : undefined}
+      data-inline-escape={draft && phase !== 'saving' ? '' : undefined}
       onKeyDown={event => {
         if (event.key === 'Escape' && draft && phase !== 'saving' && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -84,7 +91,7 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
       }}
       onPointerLeave={() => setPointer(undefined)}
       onBlur={event => {
-        if (event.currentTarget.contains(event.relatedTarget)) return;
+        if (event.currentTarget.contains(event.relatedTarget) || (restoreRef.current && event.relatedTarget === restoreRef.current)) return;
         if (phase === 'opening') editor.detach(address);
         else if (phase === 'editing' && draft?.text === String(draft?.value)) cancel();
       }}
@@ -129,13 +136,29 @@ export function AppBoxQuantityInput({ address, editor, busy, value, validate, on
         <button type="button" className="appbox-quantity-action" aria-label={`Отменить · ${label}`} title="Отменить (Esc)"
           disabled={phase === 'saving'} onClick={cancel}>×</button>
       </>}
-      {phase === 'lost' && <button type="button" className="link" disabled={props.disabled} onClick={() => open(true)}>
-        Открыть заново
-      </button>}
+      {phase === 'lost' && <>
+        <button type="button" className="link" disabled={props.disabled} onClick={() => open(true)}>
+          {pausedSetting ? 'Продолжить' : 'Открыть заново'}
+        </button>
+        <button type="button" className="link" onClick={cancel} aria-label={`Отменить · ${label}`}>Отменить</button>
+      </>}
     </span>
     {(feedback || validation) && <small className={error ? 'danger-text' : ''} id={feedbackId} role={error ? 'alert' : 'status'}>
       {validation || feedback}
     </small>}
+    {phase === 'editing' && draft?.previousText !== undefined && (
+      <button type="button" className="link" ref={restoreRef} disabled={props.disabled}
+        onBlur={event => {
+          if (!inputRef.current?.parentElement?.contains(event.relatedTarget) && editor.get(address)?.previousText !== undefined)
+            cancel();
+        }}
+        onClick={() => {
+        const text = draft.previousText!;
+        editor.change(address, text);
+        onDraftChange?.(text);
+        inputRef.current?.focus({ preventScroll: true });
+      }}>Вернуть мой ввод</button>
+    )}
     {blocked && pointer && createPortal(<span className="appbox-quantity-tooltip" style={pointer} role="tooltip">
       Редактируется
     </span>, document.body)}

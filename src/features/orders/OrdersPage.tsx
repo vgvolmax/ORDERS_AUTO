@@ -4,7 +4,7 @@ import {
 import { moneySum } from '../../domain/money';
 import type { Order, OrderLine } from '../../domain/types';
 import { WorkspaceConflictError } from '../../domain/workspace';
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { orderToCsv } from '../../export/csv';
 import { canReconcileOrder } from '../../app/invoiceOrders';
 import { useStore } from '../../app/appStore';
@@ -50,6 +50,7 @@ const staleExportMessage =
 
 class StaleOrderExportError extends Error {}
 
+const noOrders: WorkflowOrder[] = [];
 const workflowDate = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'short',
   timeStyle: 'short',
@@ -167,8 +168,21 @@ export function OrdersPage({
     ? (orders.find((order) => order.id === selectedId) ?? null)
     : null;
   const selectedSupplierOrders = selectedSupplier
-    ? (ordersBySupplier.get(selectedSupplier) ?? [])
-    : [];
+    ? (ordersBySupplier.get(selectedSupplier) ?? noOrders)
+    : noOrders;
+
+  const editor = shared?.quantityEditor;
+  useLayoutEffect(() => {
+    const visible = selected ? [selected] : selectedSupplierOrders;
+    const removed = editor?.reconcileOrders(visible);
+    if (removed?.length) {
+      setExportError('');
+      setOrderError(`Правка отменена для ${removed.join(', ')}. Поставщик изменился или товар выбыл из заказа.`);
+    }
+    if (selectedId && !selected) setSelectedId(null);
+    if (selectedSupplier && !selectedSupplierOrders.length) setSelectedSupplier(null);
+  }, [editor, selected, selectedId, selectedSupplier, selectedSupplierOrders]);
+  useLayoutEffect(() => () => { editor?.reconcileOrders([]); }, [editor]);
 
   const exportedIds = new Set(state.exportedOrderIds);
   const savedExports = new Map((state.exportedOrders ?? []).map((order) => [order.id, order]));
@@ -683,7 +697,7 @@ export function OrdersPage({
                           supplierReviewed ? 'is-reviewed' : ''
                         } ${supplierHasBlocker ? 'has-blocker' : ''}`}
                         aria-label={`Все заказы ${supplier}`}
-                        onClick={() => setSelectedSupplier(supplier)}
+                        onClick={() => { setOrderError(''); setExportError(''); setSelectedSupplier(supplier); }}
                       >
                         <span className="supplier-name">{supplier}</span>
                         <strong>
@@ -751,7 +765,7 @@ export function OrdersPage({
                             } ${hardBlocked ? 'has-blocker' : ''} ${
                               order.manualEditCount > 0 ? 'manual-edited' : ''
                             }`}
-                            onClick={() => setSelectedId(order.id)}
+                            onClick={() => { setOrderError(''); setExportError(''); setSelectedId(order.id); }}
                           >
                             <span className="order-status-line">
                               {order.reviewed && (
@@ -859,6 +873,7 @@ export function OrdersPage({
           onRepeatExport={order => void repeatCsv(order)}
           saving={Boolean(busy || orderActionsDisabled)}
           quantityRestriction={quantityRestriction}
+          actionNotice={shared?.actionBlocked}
           renderMovement={renderOrderMovement}
           onClose={() => setSelectedId(null)}
           onEdit={(skuCode, _branch, qty) => editOrder(selected, skuCode, qty)}
@@ -888,6 +903,7 @@ export function OrdersPage({
           dataIssues={derived.projection.dataIssues}
           saving={Boolean(busy || orderActionsDisabled)}
           quantityRestriction={quantityRestriction}
+          actionNotice={shared?.actionBlocked}
           renderMovement={renderOrderMovement}
           orders={selectedSupplierOrders}
           compareSku={derived.compareSku}
@@ -923,13 +939,14 @@ export function OrdersPage({
       )}
       {exclusion && (
         <Dialog title={exclusion.excluded ? `Исключить ${exclusion.skuCode} из заказов?` : `Восстановить ${exclusion.skuCode} в заказах?`}
-          onClose={() => { if (!saving) setExclusion(null); }}
+          onClose={() => setExclusion(null)}
           actions={<>
-            <Button className="secondary" disabled={saving} onClick={() => setExclusion(null)}>Отмена</Button>
+            <Button className="secondary" onClick={() => setExclusion(null)}>Отмена</Button>
             <Button disabled={orderActionsDisabled} onClick={() => void setSkuExcluded(exclusion.orderIds, exclusion.skuCode, exclusion.excluded)}>
               {exclusion.excluded ? 'Исключить' : 'Восстановить'}
             </Button>
           </>}>
+          {shared?.actionBlocked && <Alert tone="warning">{shared.actionBlocked}</Alert>}
           <p>Заказов в операции: {exclusionTargets.length}. Проверок к снятию: {exclusionChecks}.</p>
           <p>Подразделения: {exclusionTargets.map(({ branch }) => branch).join(', ')}.</p>
           {exclusion.excluded && !exclusionRemovedAmounts.includes(null) &&

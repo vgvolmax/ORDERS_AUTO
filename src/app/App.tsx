@@ -59,25 +59,30 @@ export function App() {
   }, shared.saves.setDraft), [shared]);
   const quantityDirty = useSyncExternalStore(quantityEditor?.subscribe ?? noQuantitySubscription,
     quantityEditor?.hasDirty ?? noQuantityDraft);
+  // Closing the app concerns every draft. Actions within a page only depend on its own settings.
+  const pageDirty = useSyncExternalStore(quantityEditor?.subscribe ?? noQuantitySubscription,
+    () => quantityEditor?.hasDirty(state.page) ?? false);
   const savingShared = useSyncExternalStore(shared?.saves.subscribe ?? noQuantitySubscription,
     shared?.saves.pending ?? noQuantityDraft);
   useBeforeUnloadWarning(quantityDirty || savingShared);
   const [checkingSave, setCheckingSave] = useState(false);
-  const [checkNeeded, setCheckNeeded] = useState(false);
+  const checkNeeded = useSyncExternalStore(shared?.saves.subscribe ?? noQuantitySubscription,
+    shared?.saves.needsCheck ?? noQuantityDraft);
+  const lastFailure = useSyncExternalStore(shared?.saves.subscribe ?? noQuantitySubscription,
+    shared?.saves.lastFailure ?? (() => ''));
   useEffect(() => {
     if (!shared) return;
     const stopWatching = shared.observeSaves();
     const disconnect = connectHostAutosave(shared.saves);
-    const unsubscribe = shared.saves.subscribe(() => setCheckNeeded(shared.saves.needsCheck()));
-    return () => { unsubscribe(); disconnect?.(); stopWatching(); };
+    return () => { disconnect?.(); stopWatching(); };
   }, [shared]);
   const [sharedSession, setSharedSession] = useState<RemoteSession>();
   const [remoteChanged, setRemoteChanged] = useState(false);
   const [refreshError, setRefreshError] = useState('');
   const actionBlocked = checkNeeded ? 'Сначала проверьте сохранение в AppBox.'
     : savingShared ? 'Дождитесь сохранения изменений.'
-    : quantityDirty ? 'Сохраните или отмените правку количества.'
-    : refreshError || (remoteChanged ? 'Обновите данные сеанса.' : '');
+    : refreshError || (remoteChanged ? 'Обновите данные сеанса.'
+      : pageDirty ? 'Сохраните или отмените правку количества.' : '');
   // An export may spend several seconds building a file. Check live state again
   // immediately before download, even if the click came from an older render.
   const currentBlock = useRef(actionBlocked);
@@ -85,7 +90,7 @@ export function App() {
   const checkAction = () => {
     if (shared && session.current?.getState().catalog?.revision !== state.catalog?.revision)
       throw new WorkspaceConflictError('Справочник изменился. Проверьте данные и повторите действие.');
-    if (shared && (currentBlock.current || shared.saves.pending() || quantityEditor?.hasDirty()))
+    if (shared && (currentBlock.current || shared.saves.pending() || quantityEditor?.hasDirty(state.page)))
       throw new WorkspaceConflictError(currentBlock.current || 'Завершите правку и повторите действие.');
   };
   const [invoiceContext, setInvoiceContext] = useState<{
@@ -450,7 +455,7 @@ export function App() {
 
   const sharedStore = shared && sharedSession ? {
     team: sharedSession.document.workspace?.name ?? null,
-    actionBlocked, checkAction,
+    actionBlocked, checkAction, checkNeeded,
     editable: sharedSession.document.role !== 'view',
     ...(sharedSession.document.workspaceSessionRole !== undefined && {
       sessionEditable: sharedSession.document.workspaceSessionRole === 'edit',
@@ -534,7 +539,7 @@ export function App() {
   const viewingInvoiceDraft = state.page === 'invoices' && hasInvoiceDraft;
   const statusTone = checkNeeded || refreshError || remoteChanged ? 'error' : pending || savingShared
     ? 'busy'
-    : state.storageError
+    : state.storageError || lastFailure
       ? 'error'
       : quantityDirty || viewingInvoiceDraft || (state.workspaceRevision < 0 && !viewingCatalog)
         ? 'idle'
@@ -543,7 +548,9 @@ export function App() {
     busy: viewingCatalog ? 'Сохранение справочника…' : 'Сохранение сеанса…',
     error: checkNeeded ? 'Сохранение требует проверки'
       : refreshError || remoteChanged ? 'Требуется обновление данных' : 'Изменения не сохранены',
-    idle: quantityDirty ? 'Есть несохранённая правка' : viewingInvoiceDraft ? 'Черновик сверки не сохранён' : 'Начните с загрузки отчётов',
+    idle: pageDirty ? 'Есть несохранённая правка'
+      : quantityDirty ? (quantityEditor?.hasDirty('orders') ? 'Не сохранён порог в «Заказах»' : 'Не сохранены условия перемещений')
+      : viewingInvoiceDraft ? 'Черновик сверки не сохранён' : 'Начните с загрузки отчётов',
     saved: sharedStore ? !sharedStore.editable ? 'AppBox · Только просмотр'
       : viewingCatalog ? 'Справочник сохранён в AppBox' : 'Сеанс сохранён в AppBox'
       : 'Сеанс сохранён на этом компьютере',
@@ -584,6 +591,9 @@ export function App() {
                 Обновить данные
               </button>
             </div>
+          )}
+          {lastFailure && !checkNeeded && !state.storageError && (
+            <div className="alert danger" role="alert">Изменения не сохранены. {lastFailure}</div>
           )}
           {state.storageError && (
             <div className="alert danger" role="alert">

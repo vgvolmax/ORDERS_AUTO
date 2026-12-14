@@ -147,10 +147,10 @@ export function stateFromWorkspace(w: StoredWorkspace): AppState {
   }
   return normalized;
 }
-function sameRebalanceData(previous: AppState, next: AppState, ignoredField?: keyof AppState['rebalance']): boolean {
+function sameRebalanceData(previous: AppState, next: AppState, ...ignoredFields: (keyof AppState['rebalance'])[]): boolean {
   const keys = new Set([...Object.keys(previous.rebalance), ...Object.keys(next.rebalance)]);
   return [...keys].every((key) =>
-    key === ignoredField || rebalanceViewKeys.some((viewKey) => viewKey === key) ||
+    ignoredFields.some(field => field === key) || rebalanceViewKeys.some((viewKey) => viewKey === key) ||
     previous.rebalance[key as keyof AppState['rebalance']] === next.rebalance[key as keyof AppState['rebalance']],
   );
 }
@@ -344,6 +344,14 @@ export function createWorkspaceSession({
       next.catalog === previous.catalog &&
       sameRebalanceData(previous, next, 'selectedLineIds')
         ? 'transfer-selection' : undefined;
+    // Only a new proposal and its cleared selections are independent of order input.
+    // Accepting transfers, posting and changing the underlying plan retain the full guard.
+    if (Object.keys(update).length === 1 && update.rebalance && next.catalog === previous.catalog &&
+        next.rebalance.proposal && next.rebalance.proposal.runId !== previous.rebalance.proposal?.runId &&
+        !next.rebalance.selectedLineIds.length && !next.rebalance.rejectedLineIds.length &&
+        sameRebalanceData(previous, next, 'proposal', 'selectedLineIds', 'rejectedLineIds')) {
+      sharedMetadata = { transferCalculation: true };
+    }
     if (update.exportedOrders && update.exportedOrderIds && Object.keys(update).length === 2) {
       const prior = new Set(previous.exportedOrders);
       const exported = update.exportedOrders.filter(order => !prior.has(order));

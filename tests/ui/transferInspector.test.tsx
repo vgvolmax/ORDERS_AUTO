@@ -78,7 +78,7 @@ function harness(initial = initialState(), failAcceptance = false, saving = fals
   return () => current;
 }
 
-function sharedTransfer({ state = initialState(), writeQuantity = async (quantity: number) => quantity } = {}) {
+function sharedTransfer({ checkNeeded = false, state = initialState(), writeQuantity = async (quantity: number) => quantity } = {}) {
   const proposal = state.rebalance.proposal!;
   const address = {
     kind: 'transfer',
@@ -105,9 +105,9 @@ function sharedTransfer({ state = initialState(), writeQuantity = async (quantit
   harness(state, false, false, {
     team: 'Тест', editable: true, catalogReadOnly: false, catalogRevision: null,
     sourceConnected: false, sourceUnavailable: false, setDraft: () => {}, changeCatalog: async () => {},
-    quantityEditor: editor,
+    quantityEditor: editor, checkNeeded,
   });
-  return { peer, address };
+  return { peer, address, editor };
 }
 const openRoute = (from = 'Донор А') => {
   const trigger = screen.getByRole('button', {
@@ -389,6 +389,7 @@ it('releases the quantity during search and reopens from the latest shared value
   await peer.save(address);
   await act(async () => fireEvent.click(reopen()));
   expect(quantity()).toHaveValue(18);
+  expect(within(drawer).getByText(/Ваш ввод: 16/)).toBeVisible();
   expect(quantity()).not.toHaveAttribute('readonly');
   expect(within(drawer).queryByText('Сохраните или отмените правки количества.')).not.toBeInTheDocument();
 });
@@ -803,4 +804,43 @@ it('shows the whole filtered composition as a list without pagination', () => {
       name: 'Принять выбранные в перемещении (12)',
     }),
   ).toBeEnabled();
+});
+
+it('continues a filtered quantity without losing its unsaved text or allowing acceptance', async () => {
+  sharedTransfer();
+  const { drawer } = openRoute();
+  const quantity = () => within(drawer).getByLabelText('Количество SKU1');
+  const search = within(drawer).getByLabelText('Поиск по составу перемещения');
+  await act(async () => fireEvent.click(quantity()));
+  fireEvent.change(quantity(), { target: { value: '14' } });
+  fireEvent.change(search, { target: { value: 'PPR-20' } });
+  fireEvent.change(search, { target: { value: '' } });
+  await act(async () => fireEvent.click(within(drawer).getByRole('button', { name: 'Открыть заново' })));
+  expect(quantity()).toHaveValue(14);
+  expect(within(drawer).getByText('Сохраните или отмените правки количества.')).toBeVisible();
+  expect(within(drawer).queryByText('Сохраняем изменения…')).not.toBeInTheDocument();
+});
+
+it.each(['confirmed', 'rejected'])('closes on a lost response without cancelling the %s transfer write', async outcome => {
+  let finish!: () => void;
+  const { peer, address, editor } = sharedTransfer({
+    checkNeeded: true,
+    writeQuantity: qty => new Promise<number>((resolve, reject) => {
+      finish = () => outcome === 'confirmed' ? resolve(qty) : reject(new Error('Запись отклонена'));
+    }),
+  });
+  const { drawer } = openRoute();
+  const quantity = within(drawer).getByLabelText('Количество SKU1');
+  await act(async () => fireEvent.click(quantity));
+  fireEvent.change(quantity, { target: { value: '14' } });
+  fireEvent.keyDown(quantity, { key: 'Enter' });
+  expect(within(drawer).queryByText('Сохраняем изменения…')).not.toBeInTheDocument();
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Закрыть карточку' }));
+  expect(drawer).not.toBeInTheDocument();
+  expect(editor.get(address)?.phase).toBe('saving');
+  await expect(peer.open(address, 15)).resolves.toBe('busy');
+  await act(async () => finish());
+  expect(editor.get(address)).toBeUndefined();
+  await peer.open(address, 15);
+  expect(peer.get(address)?.value).toBe(outcome === 'confirmed' ? 14 : 15);
 });

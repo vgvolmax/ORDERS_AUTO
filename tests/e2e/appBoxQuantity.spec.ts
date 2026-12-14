@@ -239,7 +239,7 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     try {
       await aQty.click();
       await expect(aQty).toBeEditable();
-      await aQty.fill('11');
+      await aQty.fill('15');
       await expect(exportCsv).toBeDisabled();
       const started = delayedQty.waitForStart();
       await aQty.press('Enter');
@@ -256,7 +256,7 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     } finally {
       delayedQty.resume();
     }
-    await expect(bQty).toHaveValue('11');
+    await expect(bQty).toHaveValue('15');
     await expect(exportCsv).toBeEnabled();
 
     // AppBox commits the quantity, then both automatic replies disappear.
@@ -285,7 +285,15 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await expect(verify).toBeVisible();
     await expect(exportCsv).toBeDisabled();
     await expect(bQty).toHaveValue('10');
+    // A replay of the receipt for 10 must not roll back a colleague's newer 14.
+    await bQty.click();
+    await expect(bQty).toBeEditable();
+    await bQty.fill('14');
+    await bQty.press('Enter');
+    await expect(bQty).not.toBeEditable();
+    await expect(bQty).toHaveValue('14');
     await verify.click();
+    await expect(aQty).toHaveValue('14');
     await expect(exportCsv).toBeEnabled();
     await page.unroute(endpoint, loseReplies);
     expect(writes).toEqual([writes[0], writes[0], writes[0]]);
@@ -295,7 +303,7 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     const download = page.waitForEvent('download', {timeout: 6000});
     await exportCsv.click();
     const csv = await readFile(await (await download).path(), 'utf8');
-    expect(csv.split(/\r?\n/).find(row => row.startsWith('SKU1;'))?.split(';')[5]).toBe('10');
+    expect(csv.split(/\r?\n/).find(row => row.startsWith('SKU1;'))?.split(';')[5]).toBe('14');
     await expect(a.getByRole('button', { name: 'Скачать CSV ещё раз' })).toBeEnabled();
     await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
@@ -345,6 +353,27 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await expect(transferMinimum(b)).not.toBeEditable();
     await transferMinimum(a).press('Enter');
     await expect(transferMinimum(b)).toHaveValue('4500');
+    await test.step('a paused minimum releases its lease and does not block the order page', async () => {
+      await transferMinimum(a).click();
+      await expect(transferMinimum(a)).toBeEditable();
+      await transferMinimum(a).fill('7891');
+      await openOrders(a);
+      await expect(transferMinimum(b)).not.toHaveClass(/appbox-quantity-busy/);
+      await a.locator('.order-cell').first().click();
+      const file = page.waitForEvent('download', { timeout: 8000 });
+      await a.getByRole('button', { name: /^Скачать CSV (заказа|ещё раз)$/ }).click();
+      expect(await readFile(await (await file).path(), 'utf8')).toContain(';14;шт;100;1400');
+      await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+      await a.getByRole('tab', { name: 'Условия', exact: true }).click();
+      await expect(transferMinimum(a)).toHaveValue('7891');
+      await expect(transferMinimum(b)).toHaveValue('4500');
+      await a.getByRole('button', { name: 'Продолжить', exact: true }).click();
+      await expect(transferMinimum(a)).toBeEditable();
+      await expect(transferMinimum(a)).toHaveValue('7891');
+      await transferMinimum(a).press('Enter');
+      await expect(transferMinimum(b)).toHaveValue('7891');
+    });
 
     await openOrders(b);
     await b.getByRole('button', { name: /^Все заказы / }).first().click();
@@ -373,6 +402,23 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
     await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
 
+    await test.step('calculate transfers while another employee has an unfinished order', async () => {
+      await neighbor.click();
+      await expect(neighbor).toBeEditable();
+      await neighbor.fill('19');
+      await a.getByRole('button', { name: 'Рассчитать перемещения', exact: true }).click();
+      await expect(a.getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' })).toBeVisible();
+      await expect(neighbor).toHaveValue('19');
+      await neighbor.press('Enter');
+      await expect(neighbor).toHaveAttribute('aria-busy', 'false');
+      await expect(neighbor).not.toBeEditable();
+      await expect(neighbor).toHaveValue('19');
+      await openOrders(a);
+      await a.locator('.order-cell').first().click();
+      await expect(aNeighbor).toHaveValue('19');
+      await a.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Перемещения', exact: true }).click();
+    });
     const publishing = await pauseWorkUpdate(page, id => id === payloadHeaderId);
     try {
       const started = publishing.waitForStart();
@@ -414,6 +460,14 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await search.fill('НЕТ-ТАКОЙ-СТРОКИ');
     await expect(transfer(a)).toHaveCount(0);
     await expect(transfer(b)).not.toHaveClass(/appbox-quantity-busy/);
+    await search.fill('');
+    await transfer(a).locator('..').getByRole('button', { name: 'Открыть заново', exact: true }).click();
+    await expect(transfer(a)).toBeEditable();
+    await expect(transfer(a)).toHaveValue(String(oldQuantity - 1));
+    await expect(transfer(b)).toHaveClass(/appbox-quantity-busy/);
+    await search.fill('НЕТ-ТАКОЙ-СТРОКИ');
+    await expect(transfer(a)).toHaveCount(0);
+    await expect(transfer(b)).not.toHaveClass(/appbox-quantity-busy/);
     await transfer(b).click();
     await expect(transfer(b)).toBeEditable();
     await transfer(b).fill(String(oldQuantity - 2));
@@ -429,7 +483,68 @@ test('real AppBox isolates cell saves and conditions and releases hidden transfe
     await reopen.click({ timeout: 5000 });
     await expect(transfer(a)).toBeEditable();
     await expect(transfer(a)).toHaveValue(String(oldQuantity - 2));
+    await a.getByRole('button', { name: 'Вернуть мой ввод', exact: true }).click();
+    await expect(transfer(a)).toHaveValue(String(oldQuantity - 1));
+    await expect(transfer(b)).toHaveValue(String(oldQuantity - 2));
     await transfer(a).press('Escape');
+    await test.step('close a transfer after a lost response and verify the same write outside the drawer', async () => {
+      writes.length = 0;
+      await page.route(endpoint, loseReplies);
+      await transfer(a).click();
+      await expect(transfer(a)).toBeEditable();
+      await transfer(a).fill(String(oldQuantity - 3));
+      await transfer(a).press('Enter');
+      const drawer = a.getByRole('dialog', { name: 'Состав перемещения' });
+      await expect(drawer.getByRole('button', { name: 'Проверить сохранение' })).toBeVisible();
+      await expect(drawer.getByText('Сохраняем изменения…')).toHaveCount(0);
+      await a.getByRole('button', { name: 'Закрыть карточку', exact: true }).click();
+      await expect(drawer).toHaveCount(0);
+      await a.getByRole('button', { name: 'Проверить сохранение' }).click();
+      await expect(a.getByText('Сохранение требует проверки')).toHaveCount(0);
+      expect(writes).toEqual([writes[0], writes[0], writes[0]]);
+      await page.unroute(endpoint, loseReplies);
+      await expect(transfer(b)).toHaveValue(String(oldQuantity - 3));
+      await a.getByRole('button', { name: 'Открыть перемещение Донор А → Получатель' }).click();
+      await expect(transfer(a)).toHaveValue(String(oldQuantity - 3));
+    });
+    await test.step('changing and removing the primary supplier releases the old draft in both drawers', async () => {
+      for (const frame of [a, b]) await frame.getByRole('button', { name: 'Закрыть карточку', exact: true }).click();
+      await openOrders(b);
+      await b.locator('.order-cell').first().click();
+      const single = b.getByLabel('Количество SKU1', { exact: true });
+      await single.click();
+      await expect(single).toBeEditable();
+      await single.fill('23');
+      await a.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Поставщики', exact: true }).click();
+      const links = a.getByRole('dialog', { name: 'Связи товара', exact: true });
+      const openLinks = a.getByRole('button', { name: 'Связи SKU1', exact: true });
+      await openLinks.click();
+      const next = catalog.suppliers!.find(name => name !== state.suppliers!.suppliers[0])!;
+      await links.getByRole('combobox', { name: 'Основной поставщик', exact: true }).selectOption(next);
+      await links.getByRole('button', { name: 'Сделать основным', exact: true }).click();
+      await expect(links).toHaveCount(0);
+      await expect(single).toHaveCount(0);
+      await expect(b.getByRole('dialog', { name: 'Состав заказа' })).toContainText('Правка отменена для SKU1');
+      await b.getByRole('button', { name: 'Закрыть', exact: true }).click();
+      await b.getByRole('button', { name: 'Все заказы ' + next, exact: true }).click();
+      await expect(bQty).not.toHaveValue('23');
+      await bQty.click();
+      await expect(bQty).toBeEditable();
+      await expect(bQty).not.toHaveValue('23');
+      await bQty.fill('24');
+      await openLinks.click();
+      await links.getByRole('button', { name: 'Снять основного', exact: true }).click();
+      await a.getByRole('button', { name: 'Снять', exact: true }).click();
+      await expect(links).toHaveCount(0);
+      await expect(bQty).toHaveCount(0);
+      await expect(b.getByText(/Правка отменена для SKU1/)).toBeVisible();
+      await expect(b.getByRole('button', { name: /ZIP по всей сети/ })).toBeEnabled();
+      await expect.poll(() => b.locator('body').evaluate(async () => {
+        const sdk = (window as unknown as { AppBoxWorkingDocument: WorkingDocumentBridge }).AppBoxWorkingDocument;
+        const { document } = await sdk.read({ collection: 'work', limit: 1 });
+        return (await sdk.changes!(document.revision)).busyFields.filter(row => row.collection === 'work').length;
+      })).toBe(0);
+    });
   } finally {
     await other.close().catch(() => undefined);
   }
